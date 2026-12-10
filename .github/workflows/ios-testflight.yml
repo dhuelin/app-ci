@@ -321,6 +321,10 @@ jobs:
           [ -z "$TEAM_ID" ] || extra+=("DEVELOPMENT_TEAM=$TEAM_ID" "CODE_SIGN_STYLE=Automatic")
           if [ -n "$VERSION_COMMAND" ]; then
             version=$(cd "$GITHUB_WORKSPACE" && bash -c "$VERSION_COMMAND")
+            if [ -z "$version" ]; then
+              echo "::error::version-command printed nothing: $VERSION_COMMAND"
+              exit 1
+            fi
             extra+=("MARKETING_VERSION=$version")
           fi
           xcodebuild archive \

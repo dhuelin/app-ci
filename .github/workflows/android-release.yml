@@ -63,6 +63,10 @@ on:
         description: GitHub environment holding the signing secrets. Empty = repository secrets only.
         type: string
         default: android-release
+      play-upload:
+        description: Upload to Google Play on a tag or manual run when PLAY_SERVICE_ACCOUNT_JSON is set. false = never, even with the secret.
+        type: boolean
+        default: true
       github-release:
         description: On a tag, attach the bundle to the GitHub release (created if missing)
         type: boolean
@@ -211,7 +215,8 @@ jobs:
           with open(f"{tmp}/gradle-env", "w") as f:
               json.dump(env, f)
           if missing:
-              print(f"::error::Not set on the {e['ENV_NAME']} environment or the repository: {', '.join(missing)}")
+              where = f"the {e['ENV_NAME']} environment or the repository" if e['ENV_NAME'] else "the repository"
+              print(f"::error::Not set on {where}: {', '.join(missing)}")
               sys.exit(1)
           PY
 
@@ -268,7 +273,7 @@ jobs:
           import json, os, shlex
           for k, v in json.load(open(os.environ["RUNNER_TEMP"] + "/gradle-env")).items():
               print(f"export {k}={shlex.quote(v)}")
-          ' > "$RUNNER_TEMP/checks-env.sh" "$RUNNER_TEMP/named-secrets.sh"
+          ' > "$RUNNER_TEMP/checks-env.sh"
           bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; source \"\$RUNNER_TEMP/checks-env.sh\"; rm -f \"\$RUNNER_TEMP/checks-env.sh\"; $CHECKS"
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
@@ -281,7 +286,7 @@ jobs:
           ENV_NAME: ${{ inputs.environment }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is not set on the $ENV_NAME environment."
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set on the ${ENV_NAME:-repository}${ENV_NAME:+ environment}."
             echo "keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 4096 -validity 10000 -alias upload"
             echo "then: base64 -w0 release.jks"
             exit 1
@@ -332,7 +337,11 @@ jobs:
           VERSION_COMMAND: ${{ inputs.version-command }}
         run: |
           slug=$(echo "$APP_NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')
-          version=$(cd "$GITHUB_WORKSPACE" && bash -c "$VERSION_COMMAND" | tr -d '[:space:]') || version=unknown
+          version=$(cd "$GITHUB_WORKSPACE" && bash -c "$VERSION_COMMAND" | tr -d '[:space:]') || true
+          if [ -z "$version" ]; then
+            echo "::error::version-command printed nothing: $VERSION_COMMAND"
+            exit 1
+          fi
           name="$slug-$version-$GITHUB_RUN_NUMBER.aab"
           # shellcheck disable=SC2086
           mv $GLOB "$RUNNER_TEMP/$name"
@@ -360,7 +369,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" "$BUNDLE" --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Is Play publishing configured?
-        if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
+        if: inputs.play-upload && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/'))
         id: play
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
