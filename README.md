@@ -24,9 +24,20 @@ their own with `secrets: inherit`.
 | `android-ci.yml` | Fast checks, Gradle assemble + unit tests | Linux |
 | `android-release.yml` | Signed .aab, GitHub release asset, Play upload on tags | Linux |
 
-Each file starts with a comment that shows a complete caller. Inputs named
-`checks` take shell lines run from the repository root before the slow part,
-so each app plugs in its own scripts (version, translations, accessibility).
+Each file starts with a comment that shows a complete caller. Every build
+workflow takes:
+
+- `node-version`: set up Node with an npm cache first (web or Capacitor apps).
+- `prepare`: shell run from the repository root after checkout, e.g. fetch a
+  private submodule, `npm ci`, build web assets, `npx cap sync`.
+- `checks`: shell run before the slow part (version, translations,
+  accessibility scripts).
+- `env-secret-1` to `env-secret-4`: names of secrets set as environment
+  variables in `prepare` and `checks`. Only those secrets reach the scripts.
+
+`ios-ci` also takes `action: build` for a scheme without tests, and
+`ios-testflight` takes `team-id` and `version-command` (for apps whose version
+lives in `package.json`).
 
 ## Versions
 

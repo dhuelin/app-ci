@@ -33,9 +33,40 @@ on:
         description: Fast checks run from the repository root before Gradle (shell, one per line)
         type: string
         default: ''
+      node-version:
+        description: Set up Node (with npm cache) first, e.g. '22'. Empty = no Node.
+        type: string
+        default: ''
+      prepare:
+        description: >-
+          Run from the repository root after checkout and toolchain setup, before
+          the checks (e.g. fetch a private submodule, npm ci, build web assets,
+          cap sync). The secrets named in env-secret-1..4 are set as environment
+          variables of the same name here and in checks.
+        type: string
+        default: ''
+      env-secret-1:
+        type: string
+        default: ''
+      env-secret-2:
+        type: string
+        default: ''
+      env-secret-3:
+        type: string
+        default: ''
+      env-secret-4:
+        type: string
+        default: ''
       gradle-tasks:
         type: string
         default: ':app:assembleDebug :app:testDebugUnitTest'
+      artifact-path:
+        description: Uploaded when the build passes (e.g. the debug APK), relative to the repository root. Empty = none.
+        type: string
+        default: ''
+      artifact-name:
+        type: string
+        default: android-build
       report-path:
         description: Uploaded when the build fails, relative to the repository root
         type: string
@@ -55,17 +86,54 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Fast checks
-        if: inputs.checks != ''
+      # Puts the secrets named in env-secret-1..4 into a file that prepare
+      # and checks source; only those secrets, not every inherited one.
+      - name: Named secrets
         working-directory: .
         env:
-          CHECKS: ${{ inputs.checks }}
-        run: bash -euo pipefail -c "$CHECKS"
+          N1: ${{ inputs.env-secret-1 }}
+          V1: ${{ inputs.env-secret-1 != '' && secrets[inputs.env-secret-1] || '' }}
+          N2: ${{ inputs.env-secret-2 }}
+          V2: ${{ inputs.env-secret-2 != '' && secrets[inputs.env-secret-2] || '' }}
+          N3: ${{ inputs.env-secret-3 }}
+          V3: ${{ inputs.env-secret-3 != '' && secrets[inputs.env-secret-3] || '' }}
+          N4: ${{ inputs.env-secret-4 }}
+          V4: ${{ inputs.env-secret-4 != '' && secrets[inputs.env-secret-4] || '' }}
+        run: |
+          : > "$RUNNER_TEMP/named-secrets.sh"
+          chmod 600 "$RUNNER_TEMP/named-secrets.sh"
+          for i in 1 2 3 4; do
+            n="N$i"; v="V$i"
+            [ -n "${!n}" ] || continue
+            [ -n "${!v}" ] || echo "::warning::Secret ${!n} is not set."
+            printf 'export %s=%q\n' "${!n}" "${!v}" >> "$RUNNER_TEMP/named-secrets.sh"
+          done
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: ${{ inputs.java-version }}
           distribution: temurin
+
+      - name: Set up Node
+        if: inputs.node-version != ''
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - name: Prepare
+        if: inputs.prepare != ''
+        working-directory: .
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; $PREPARE"
+
+      - name: Fast checks
+        if: inputs.checks != ''
+        working-directory: .
+        env:
+          CHECKS: ${{ inputs.checks }}
+        run: bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; $CHECKS"
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
@@ -76,6 +144,14 @@ jobs:
           read -r -a task_list <<< "$TASKS"
           ./gradlew "${task_list[@]}"
 
+      - name: Upload the build
+        if: inputs.artifact-path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+
       - name: Upload test report on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -83,3 +159,8 @@ jobs:
           name: android-test-report
           path: ${{ inputs.report-path }}
           retention-days: 7
+
+      - name: Remove named secrets
+        if: always()
+        working-directory: .
+        run: rm -f "$RUNNER_TEMP/named-secrets.sh"

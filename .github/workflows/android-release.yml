@@ -60,8 +60,17 @@ on:
         type: string
         default: '17'
       environment:
+        description: GitHub environment holding the signing secrets. Empty = repository secrets only.
         type: string
         default: android-release
+      github-release:
+        description: On a tag, attach the bundle to the GitHub release (created if missing)
+        type: boolean
+        default: true
+      version-command:
+        description: Shell that prints the version, for the bundle's file name
+        type: string
+        default: cat VERSION
       release-branch:
         type: string
         default: main
@@ -76,9 +85,9 @@ on:
         type: string
         default: APP
       version-code-property:
-        description: Gradle property that receives the run number (-P<name>=<n>)
+        description: Gradle property that receives the run number (-P<name>=<n>). The run number is also in APP_VERSION_CODE.
         type: string
-        required: true
+        default: ''
       gradle-properties-from-vars:
         description: 'One "gradle.property=VARIABLE_NAME" per line, read from vars (environment first)'
         type: string
@@ -94,6 +103,30 @@ on:
         type: string
         default: ''
       secret-name-2:
+        type: string
+        default: ''
+      node-version:
+        description: Set up Node (with npm cache) first, e.g. '22'. Empty = no Node.
+        type: string
+        default: ''
+      prepare:
+        description: >-
+          Run from the repository root after checkout and toolchain setup, before
+          the checks (e.g. fetch a private submodule, npm ci, build web assets,
+          cap sync). The secrets named in env-secret-1..4 are set as environment
+          variables of the same name here and in checks.
+        type: string
+        default: ''
+      env-secret-1:
+        type: string
+        default: ''
+      env-secret-2:
+        type: string
+        default: ''
+      env-secret-3:
+        type: string
+        default: ''
+      env-secret-4:
         type: string
         default: ''
       checks:
@@ -116,8 +149,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: write
-    environment:
-      name: ${{ inputs.environment }}
+    environment: ${{ inputs.environment }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -183,6 +215,48 @@ jobs:
               sys.exit(1)
           PY
 
+      # Puts the secrets named in env-secret-1..4 into a file that prepare
+      # and checks source; only those secrets, not every inherited one.
+      - name: Named secrets
+        working-directory: .
+        env:
+          N1: ${{ inputs.env-secret-1 }}
+          V1: ${{ inputs.env-secret-1 != '' && secrets[inputs.env-secret-1] || '' }}
+          N2: ${{ inputs.env-secret-2 }}
+          V2: ${{ inputs.env-secret-2 != '' && secrets[inputs.env-secret-2] || '' }}
+          N3: ${{ inputs.env-secret-3 }}
+          V3: ${{ inputs.env-secret-3 != '' && secrets[inputs.env-secret-3] || '' }}
+          N4: ${{ inputs.env-secret-4 }}
+          V4: ${{ inputs.env-secret-4 != '' && secrets[inputs.env-secret-4] || '' }}
+        run: |
+          : > "$RUNNER_TEMP/named-secrets.sh"
+          chmod 600 "$RUNNER_TEMP/named-secrets.sh"
+          for i in 1 2 3 4; do
+            n="N$i"; v="V$i"
+            [ -n "${!n}" ] || continue
+            [ -n "${!v}" ] || echo "::warning::Secret ${!n} is not set."
+            printf 'export %s=%q\n' "${!n}" "${!v}" >> "$RUNNER_TEMP/named-secrets.sh"
+          done
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: ${{ inputs.java-version }}
+          distribution: temurin
+
+      - name: Set up Node
+        if: inputs.node-version != ''
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - name: Prepare
+        if: inputs.prepare != ''
+        working-directory: .
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; $PREPARE"
+
       - name: Checks
         if: inputs.checks != ''
         working-directory: .
@@ -194,13 +268,8 @@ jobs:
           import json, os, shlex
           for k, v in json.load(open(os.environ["RUNNER_TEMP"] + "/gradle-env")).items():
               print(f"export {k}={shlex.quote(v)}")
-          ' > "$RUNNER_TEMP/checks-env.sh"
-          bash -euo pipefail -c "source \"\$RUNNER_TEMP/checks-env.sh\"; rm -f \"\$RUNNER_TEMP/checks-env.sh\"; $CHECKS"
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: ${{ inputs.java-version }}
-          distribution: temurin
+          ' > "$RUNNER_TEMP/checks-env.sh" "$RUNNER_TEMP/named-secrets.sh"
+          bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; source \"\$RUNNER_TEMP/checks-env.sh\"; rm -f \"\$RUNNER_TEMP/checks-env.sh\"; $CHECKS"
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
@@ -229,6 +298,8 @@ jobs:
           VERSION_CODE_PROPERTY: ${{ inputs.version-code-property }}
         run: |
           export "${PREFIX}_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+          export "${PREFIX}_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+          export "APP_VERSION_CODE=$GITHUB_RUN_NUMBER"
           export "${PREFIX}_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
           export "${PREFIX}_KEY_ALIAS=$KEY_ALIAS"
           export "${PREFIX}_KEY_PASSWORD=$KEY_PASSWORD"
@@ -236,7 +307,8 @@ jobs:
           if [ -s "$RUNNER_TEMP/gradle-args" ]; then
             mapfile -d '' -t args < "$RUNNER_TEMP/gradle-args"
           fi
-          ./gradlew "$TASK" "${args[@]}" "-P$VERSION_CODE_PROPERTY=$GITHUB_RUN_NUMBER"
+          [ -z "$VERSION_CODE_PROPERTY" ] || args+=("-P$VERSION_CODE_PROPERTY=$GITHUB_RUN_NUMBER")
+          ./gradlew "$TASK" "${args[@]}"
 
       # An unsigned bundle builds without complaint and is only refused at Play.
       - name: Check the bundle is signed
@@ -257,10 +329,10 @@ jobs:
         env:
           GLOB: ${{ inputs.bundle-glob }}
           APP_NAME: ${{ inputs.app-name }}
+          VERSION_COMMAND: ${{ inputs.version-command }}
         run: |
           slug=$(echo "$APP_NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')
-          version=unknown
-          [ ! -f "$GITHUB_WORKSPACE/VERSION" ] || version=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/VERSION")
+          version=$(cd "$GITHUB_WORKSPACE" && bash -c "$VERSION_COMMAND" | tr -d '[:space:]') || version=unknown
           name="$slug-$version-$GITHUB_RUN_NUMBER.aab"
           # shellcheck disable=SC2086
           mv $GLOB "$RUNNER_TEMP/$name"
@@ -275,7 +347,7 @@ jobs:
           retention-days: 30
 
       - name: Put the bundle on the release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && inputs.github-release
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.bundle.outputs.path }}
@@ -313,4 +385,4 @@ jobs:
       - name: Remove the keystore
         if: always()
         working-directory: .
-        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/gradle-args" "$RUNNER_TEMP/gradle-env" "$RUNNER_TEMP/checks-env.sh"
+        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/gradle-args" "$RUNNER_TEMP/gradle-env" "$RUNNER_TEMP/checks-env.sh" "$RUNNER_TEMP/named-secrets.sh"
