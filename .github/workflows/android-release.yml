@@ -39,6 +39,9 @@ name: Android release
 #         app-name: My App
 #         package-name: dev.huelin.myapp
 #         version-code-property: myapp.versionCode
+#         gradle-properties-from-vars: myapp.apiBaseUrl=ANDROID_API_BASE_URL
+#         secret-property-1: myapp.googleWebClientId
+#         secret-name-1: GOOGLE_WEB_CLIENT_ID
 #         checks: python3 tools/check-version.py ${TAG:+--tag "$TAG"}
 on:
   workflow_call:
@@ -80,16 +83,25 @@ on:
         description: 'One "gradle.property=VARIABLE_NAME" per line, read from vars (environment first)'
         type: string
         default: ''
-      gradle-properties-from-secrets:
-        description: 'One "gradle.property=SECRET_NAME" per line, read from secrets (environment first)'
+      secret-property-1:
+        description: Gradle property that receives the secret named in secret-name-1 (environment first)
+        type: string
+        default: ''
+      secret-name-1:
+        type: string
+        default: ''
+      secret-property-2:
+        type: string
+        default: ''
+      secret-name-2:
         type: string
         default: ''
       checks:
         description: >-
           Run from the repository root before the build. $TAG holds the release
-          tag on a tag build. Every variable and secret named in the two
-          gradle-properties inputs is set as an environment variable of the
-          same name, so checks can validate them.
+          tag on a tag build. Every variable named in gradle-properties-from-vars
+          and every secret named in secret-name-1/2 is set as an environment
+          variable of the same name, so checks can validate them.
         type: string
         default: ''
 
@@ -125,39 +137,49 @@ jobs:
             exit 1
           fi
 
-      # Maps "prop=NAME" lines to -Pprop=value arguments and NAME=value
-      # environment lines, in files under RUNNER_TEMP that later steps read
-      # and the last step deletes.
+      # Turns the property inputs into -Pprop=value arguments and NAME=value
+      # environment entries, in files under RUNNER_TEMP that later steps read
+      # and the last step deletes. Only the (at most two) named secrets reach
+      # this step, not every secret the caller inherits.
       - name: Resolve Gradle properties
         working-directory: .
         env:
+          ENV_NAME: ${{ inputs.environment }}
           FROM_VARS: ${{ inputs.gradle-properties-from-vars }}
-          FROM_SECRETS: ${{ inputs.gradle-properties-from-secrets }}
           VARS_JSON: ${{ toJSON(vars) }}
-          SECRETS_JSON: ${{ toJSON(secrets) }}
+          SECRET_PROPERTY_1: ${{ inputs.secret-property-1 }}
+          SECRET_NAME_1: ${{ inputs.secret-name-1 }}
+          SECRET_VALUE_1: ${{ inputs.secret-name-1 != '' && secrets[inputs.secret-name-1] || '' }}
+          SECRET_PROPERTY_2: ${{ inputs.secret-property-2 }}
+          SECRET_NAME_2: ${{ inputs.secret-name-2 }}
+          SECRET_VALUE_2: ${{ inputs.secret-name-2 != '' && secrets[inputs.secret-name-2] || '' }}
         run: |
           python3 - <<'PY'
           import json, os, sys
-          tmp = os.environ["RUNNER_TEMP"]
-          args, env, missing = [], [], []
-          for source, lines in (("vars", os.environ["FROM_VARS"]), ("secrets", os.environ["FROM_SECRETS"])):
-              values = json.loads(os.environ[source.upper() + "_JSON"] or "{}")
-              for line in lines.splitlines():
-                  line = line.strip()
-                  if not line:
-                      continue
-                  prop, _, name = line.partition("=")
-                  value = values.get(name.strip(), "")
-                  if not value:
-                      missing.append(f"{source}.{name.strip()}")
-                  args.append(f"-P{prop.strip()}={value}")
-                  env.append((name.strip(), value))
+          e = os.environ
+          entries, missing = [], []
+          values = json.loads(e["VARS_JSON"] or "{}")
+          for line in e["FROM_VARS"].splitlines():
+              prop, _, name = line.strip().partition("=")
+              if prop:
+                  entries.append((prop.strip(), name.strip(), values.get(name.strip(), ""), "vars"))
+          for i in ("1", "2"):
+              if e[f"SECRET_NAME_{i}"]:
+                  entries.append((e[f"SECRET_PROPERTY_{i}"], e[f"SECRET_NAME_{i}"], e[f"SECRET_VALUE_{i}"], "secrets"))
+          args, env = [], {}
+          for prop, name, value, source in entries:
+              if not value:
+                  missing.append(f"{source}.{name}")
+              if prop:
+                  args.append(f"-P{prop}={value}")
+              env[name] = value
+          tmp = e["RUNNER_TEMP"]
           with open(f"{tmp}/gradle-args", "w") as f:
               f.write("\0".join(args))
           with open(f"{tmp}/gradle-env", "w") as f:
-              json.dump(dict(env), f)
+              json.dump(env, f)
           if missing:
-              print(f"::error::Not set on the {os.environ.get('ENV_NAME','release')} environment or the repository: {', '.join(missing)}")
+              print(f"::error::Not set on the {e['ENV_NAME']} environment or the repository: {', '.join(missing)}")
               sys.exit(1)
           PY
 
@@ -237,7 +259,8 @@ jobs:
           APP_NAME: ${{ inputs.app-name }}
         run: |
           slug=$(echo "$APP_NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')
-          version=$(tr -d '[:space:]' < ../VERSION 2>/dev/null || echo unknown)
+          version=unknown
+          [ ! -f "$GITHUB_WORKSPACE/VERSION" ] || version=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/VERSION")
           name="$slug-$version-$GITHUB_RUN_NUMBER.aab"
           # shellcheck disable=SC2086
           mv $GLOB "$RUNNER_TEMP/$name"

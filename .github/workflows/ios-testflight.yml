@@ -183,9 +183,11 @@ jobs:
       - name: Write the API key
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: |
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
-          echo "ARCHIVE=$RUNNER_TEMP/app.xcarchive" >> "$GITHUB_ENV"
+        run: printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+
+      # Where the archive goes; verify-archive reads it as $ARCHIVE.
+      - name: Archive path
+        run: echo "ARCHIVE=$RUNNER_TEMP/app.xcarchive" >> "$GITHUB_ENV"
 
       - name: Install the signing certificate
         env:
@@ -296,7 +298,8 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
-          echo "::notice::Uploaded build $BUILD_NUMBER to App Store Connect."
+          version=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE/Info.plist" 2>/dev/null || echo "?")
+          echo "::notice::Uploaded $version build $BUILD_NUMBER to App Store Connect."
 
       - name: Remove the API key and the keychain
         if: always()
