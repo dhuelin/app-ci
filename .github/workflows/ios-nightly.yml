@@ -1,0 +1,83 @@
+name: iOS nightly
+
+# Reusable. Starts the TestFlight workflow on dev, but only if dev changed
+# anything the iOS build uses since the last dev build that finished (passed
+# or failed: a failed build is not retried every night, only after the next
+# change or a manual run). No change, no macOS runner, no TestFlight update.
+#
+# Caller (.github/workflows/ios-nightly.yml). GitHub runs a schedule from the
+# default branch's copy of the file, so this job checks out dev itself.
+#
+#   on:
+#     schedule:
+#       - cron: '17 1 * * *'   # off the full hour, when GitHub delays most
+#     workflow_dispatch:
+#   concurrency:
+#     group: ios-nightly
+#   permissions:
+#     contents: read
+#     actions: write           # GITHUB_TOKEN may start workflow_dispatch runs
+#   jobs:
+#     nightly:
+#       uses: dhuelin/app-ci/.github/workflows/ios-nightly.yml@v1
+#       with:
+#         paths: ios VERSION .github/workflows/release-ios.yml
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: Space-separated paths whose change means a new build
+        type: string
+        default: ios VERSION .github/workflows/release-ios.yml
+      workflow:
+        description: The caller repository's TestFlight workflow file
+        type: string
+        default: release-ios.yml
+      branch:
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    name: Start a build if the app changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: ${{ inputs.workflow }}
+          BRANCH: ${{ inputs.branch }}
+          PATHS: ${{ inputs.paths }}
+        run: |
+          list=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?branch=$BRANCH&per_page=50")
+          busy=$(jq '[.workflow_runs[] | select(.status != "completed")] | length' <<< "$list")
+          if [ "$busy" -gt 0 ]; then
+            echo "::notice::A $BRANCH build is already queued or running; nothing to start."
+            exit 0
+          fi
+          base=$(jq -r '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // empty' <<< "$list")
+          head=$(git rev-parse HEAD)
+          read -r -a paths <<< "$PATHS"
+          if [ -z "$base" ]; then
+            why="no earlier $BRANCH build found"
+          elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            why="last built commit ${base:0:7} no longer exists"
+          elif git diff --quiet "$base" "$head" -- "${paths[@]}"; then
+            echo "::notice::No iOS change on $BRANCH since the last build (${base:0:7}); no build tonight."
+            exit 0
+          else
+            why="iOS changed since ${base:0:7}"
+          fi
+          echo "::notice::Starting a $BRANCH build at ${head:0:7}: $why."
+          gh api -X POST "repos/$REPO/actions/workflows/$WORKFLOW/dispatches" -f ref="$BRANCH"

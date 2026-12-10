@@ -1,0 +1,61 @@
+name: Branch name
+
+# Reusable. Holds pull requests to the branch flow in POLICIES.md:
+#
+#   into dev:  feature/<topic> or bugfix/<topic> (dependabot/ too)
+#   into main: dev only, from this repository (no hotfix shortcut)
+#
+# Caller (on: pull_request, types [opened, edited, reopened, synchronize]):
+#
+#   jobs:
+#     branch-name:
+#       uses: dhuelin/app-ci/.github/workflows/branch-name.yml@v1
+#
+# For a repository that has only main (no dev yet), pass
+#   with: { flow: main-only }
+# and work branches go straight into main.
+on:
+  workflow_call:
+    inputs:
+      flow:
+        description: "dev-main (default) or main-only"
+        type: string
+        default: dev-main
+
+permissions: {}
+
+jobs:
+  check:
+    name: Branch name
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the branch name fits the target
+        env:
+          HEAD: ${{ github.head_ref }}
+          BASE: ${{ github.base_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          FLOW: ${{ inputs.flow }}
+        run: |
+          work_branch() {
+            case "$1" in
+              feature/?*|bugfix/?*|dependabot/?*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          case "$FLOW:$BASE" in
+            dev-main:dev|main-only:main)
+              if ! work_branch "$HEAD"; then
+                echo "::error::Branches merging into $BASE are named feature/<topic> or bugfix/<topic>, not '$HEAD'. Rename the branch and open the pull request again."
+                exit 1
+              fi ;;
+            dev-main:main)
+              # A fork's own branch called dev does not count.
+              if [ "$HEAD" != dev ] || [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+                echo "::error::Only dev merges into main. Open this pull request against dev instead."
+                exit 1
+              fi ;;
+            *)
+              echo "Pull request into '$BASE': no naming rule." ;;
+          esac
+          echo "'$HEAD' -> '$BASE' is fine."

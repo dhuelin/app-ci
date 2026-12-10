@@ -1,0 +1,306 @@
+name: iOS TestFlight
+
+# Reusable. Archives the iOS app on a macOS runner, signs it in Apple's cloud
+# with an App Store Connect API key and uploads it to App Store Connect, where
+# it reaches TestFlight after Apple's processing. Uploading publishes
+# nothing: a build reaches the App Store only when submitted for review by
+# hand.
+#
+#   from dev  -> internal TestFlight testers only
+#   from main or a v* tag on main -> a normal build (external testers, review)
+#
+# Signing: one long-lived Apple Development certificate is stored as a secret
+# and imported into a throwaway keychain, so Xcode creates no certificate per
+# run (they pile up until Apple refuses new ones, and each revoke e-mails the
+# account holder). Without the ASC secrets the run skips with a notice instead
+# of failing, so a new app sends no failure mail before it is set up.
+#
+# Secrets (pass with `secrets: inherit`):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8   App Store Connect Team key
+#   IOS_DEV_CERT_P12        base64 of an exported .p12 (certificate + key)
+#   IOS_DEV_CERT_PASSWORD   its password
+# The same certificate works for every app of the team. Renew it yearly:
+# the run warns 30 days before it expires.
+#
+# Caller (.github/workflows/release-ios.yml):
+#
+#   on:
+#     push:
+#       tags: ['v*']
+#     workflow_dispatch:        # "build now"; ios-nightly starts it too
+#   concurrency:
+#     group: release-ios-${{ github.ref }}
+#     cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
+#   permissions:
+#     contents: read
+#   jobs:
+#     testflight:
+#       uses: dhuelin/app-ci/.github/workflows/ios-testflight.yml@v1
+#       secrets: inherit
+#       with:
+#         project: MyApp.xcodeproj
+#         scheme: MyApp
+#         checks: python3 tools/check-version.py ${TAG:+--tag "$TAG"}
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: ios
+      xcodegen:
+        type: boolean
+        default: true
+      project:
+        description: The .xcodeproj, relative to working-directory
+        type: string
+        required: true
+      scheme:
+        type: string
+        required: true
+      checks:
+        description: Run from the repository root before the archive; $TAG holds the release tag on a tag build, else empty
+        type: string
+        default: ''
+      verify-archive:
+        description: Run from the repository root after the archive (e.g. an entitlements check); $ARCHIVE holds the .xcarchive path
+        type: string
+        default: ''
+      build-number-offset:
+        description: Build number = caller's run number + this (keeps clear of builds uploaded by hand)
+        type: number
+        default: 100
+      release-branch:
+        type: string
+        default: main
+      runs-on:
+        type: string
+        default: macos-15
+    secrets:
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_KEY_P8:
+        required: false
+      IOS_DEV_CERT_P12:
+        required: false
+      IOS_DEV_CERT_PASSWORD:
+        required: false
+    outputs:
+      build-number:
+        value: ${{ jobs.upload.outputs.build-number }}
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Check the signing secrets
+    if: github.ref == 'refs/heads/dev' || github.ref == format('refs/heads/{0}', inputs.release-branch) || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          IOS_DEV_CERT_P12: ${{ secrets.IOS_DEV_CERT_P12 }}
+          IOS_DEV_CERT_PASSWORD: ${{ secrets.IOS_DEV_CERT_PASSWORD }}
+        run: |
+          missing=""
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::TestFlight upload skipped: secrets not set:$missing."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Without a stored certificate Xcode would create one per run.
+          if [ -z "$IOS_DEV_CERT_P12" ] || [ -z "$IOS_DEV_CERT_PASSWORD" ]; then
+            echo "::error::Set IOS_DEV_CERT_P12 and IOS_DEV_CERT_PASSWORD (see dhuelin/app-ci README, 'iOS signing certificate')."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  upload:
+    name: Archive and upload to TestFlight
+    needs: secrets
+    if: needs.secrets.outputs.ready == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 45
+    outputs:
+      build-number: ${{ steps.number.outputs.value }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
+
+      # A tag on a commit that never reached the release branch would ship
+      # unreviewed code.
+      - name: Check the tag is on ${{ inputs.release-branch }}
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: .
+        env:
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_BRANCH"; then
+            echo "::error::$GITHUB_REF_NAME is not on $RELEASE_BRANCH. Merge into $RELEASE_BRANCH first, then tag it."
+            exit 1
+          fi
+
+      - name: Checks
+        if: inputs.checks != ''
+        working-directory: .
+        env:
+          CHECKS: ${{ inputs.checks }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: bash -euo pipefail -c "$CHECKS"
+
+      # App Store Connect only takes builds made with a current SDK.
+      - name: Newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|rc' | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - name: Generate the Xcode project
+        if: inputs.xcodegen
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Write the API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "ARCHIVE=$RUNNER_TEMP/app.xcarchive" >> "$GITHUB_ENV"
+
+      - name: Install the signing certificate
+        env:
+          IOS_DEV_CERT_P12: ${{ secrets.IOS_DEV_CERT_P12 }}
+          IOS_DEV_CERT_PASSWORD: ${{ secrets.IOS_DEV_CERT_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpass=$(uuidgen)
+          echo "::add-mask::$kcpass"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          trap 'rm -f "$RUNNER_TEMP/dev.p12"' EXIT
+          printf '%s' "$IOS_DEV_CERT_P12" | base64 --decode > "$RUNNER_TEMP/dev.p12"
+          # Exporting the key row instead of the certificate row in Keychain
+          # Access gives a .p12 with no certificate in it.
+          certs=$(/usr/bin/openssl pkcs12 -in "$RUNNER_TEMP/dev.p12" -passin env:IOS_DEV_CERT_PASSWORD -nokeys 2>/dev/null | grep -c 'BEGIN CERTIFICATE' || true)
+          keys=$(/usr/bin/openssl pkcs12 -in "$RUNNER_TEMP/dev.p12" -passin env:IOS_DEV_CERT_PASSWORD -nocerts -nodes 2>/dev/null | grep -c 'BEGIN.*PRIVATE KEY' || true)
+          echo "IOS_DEV_CERT_P12 holds $certs certificate(s) and $keys private key(s)."
+          if [ "$certs" -lt 1 ] || [ "$keys" -lt 1 ]; then
+            echo "::error::IOS_DEV_CERT_P12 must hold the certificate and its private key (has $certs and $keys; 0 and 0 means a wrong password or an unreadable file). In Keychain Access → My Certificates, export the certificate row itself."
+            exit 1
+          fi
+          security import "$RUNNER_TEMP/dev.p12" -P "$IOS_DEV_CERT_PASSWORD" -A -f pkcs12 -k "$kc"
+          rm -f "$RUNNER_TEMP/dev.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kcpass" "$kc" > /dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$kc"
+          identities=$(security find-identity -v -p codesigning "$kc")
+          echo "$identities" | tail -1
+          n=$(echo "$identities" | awk '/valid identities found/ {print $1}')
+          if [ "${n:-0}" -lt 1 ]; then
+            echo "::error::IOS_DEV_CERT_P12 holds no valid signing identity (expired or revoked?)."
+            exit 1
+          fi
+          security find-certificate -a -p "$kc" > "$RUNNER_TEMP/dev.pem"
+          if ! openssl x509 -in "$RUNNER_TEMP/dev.pem" -noout -checkend 2592000 > /dev/null; then
+            echo "::warning::The CI signing certificate expires on $(openssl x509 -in "$RUNNER_TEMP/dev.pem" -noout -enddate | cut -d= -f2). Replace IOS_DEV_CERT_P12."
+          fi
+
+      - name: Build number
+        id: number
+        env:
+          OFFSET: ${{ inputs.build-number-offset }}
+        run: echo "value=$(( GITHUB_RUN_NUMBER + OFFSET ))" >> "$GITHUB_OUTPUT"
+
+      - name: Archive
+        env:
+          PROJECT: ${{ inputs.project }}
+          SCHEME: ${{ inputs.scheme }}
+          BUILD_NUMBER: ${{ steps.number.outputs.value }}
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            | xcbeautify
+
+      - name: Check no certificate was created
+        if: always()
+        run: |
+          if [ -n "$(security find-certificate -a -c "Apple Development: Created via API" 2>/dev/null)" ]; then
+            echo "::error::Xcode created a new development certificate despite IOS_DEV_CERT_P12. Revoke it under developer.apple.com → Certificates and check the stored certificate."
+            exit 1
+          fi
+          echo "No certificate created; signed with the stored one."
+
+      - name: Verify the archive
+        if: inputs.verify-archive != ''
+        working-directory: .
+        env:
+          VERIFY: ${{ inputs.verify-archive }}
+        run: bash -euo pipefail -c "$VERIFY"
+
+      - name: Sign and upload to App Store Connect
+        env:
+          INTERNAL_ONLY: ${{ github.ref == 'refs/heads/dev' && 'true' || 'false' }}
+          BUILD_NUMBER: ${{ steps.number.outputs.value }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>testFlightInternalTestingOnly</key><${INTERNAL_ONLY}/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          echo "::notice::Uploaded build $BUILD_NUMBER to App Store Connect."
+
+      - name: Remove the API key and the keychain
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/dev.p12" "$RUNNER_TEMP/dev.pem"
+          [ ! -f "$RUNNER_TEMP/signing.keychain-db" ] || security delete-keychain "$RUNNER_TEMP/signing.keychain-db"

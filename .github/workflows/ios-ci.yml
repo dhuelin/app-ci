@@ -1,0 +1,132 @@
+name: iOS CI
+
+# Reusable. Builds and tests the iOS app on a macOS runner, compiling once
+# (`xcodebuild test` builds the app and the tests; a separate build step
+# doubled the run time).
+#
+# Skips draft pull requests: open a PR as a draft, push the review fixes,
+# then mark it "Ready for review", which starts this build. macOS minutes
+# cost several Linux minutes, so the caller also filters by path.
+#
+# Caller (.github/workflows/ios.yml):
+#
+#   on:
+#     workflow_dispatch:
+#     pull_request:
+#       types: [opened, synchronize, reopened, ready_for_review]
+#       paths: ['ios/**', 'VERSION', '.github/workflows/ios.yml']
+#   concurrency:
+#     group: ios-${{ github.ref }}
+#     # A release PR into main always finishes, so it shows a complete build.
+#     cancel-in-progress: ${{ github.base_ref != 'main' }}
+#   permissions:
+#     contents: read
+#   jobs:
+#     ios:
+#       uses: dhuelin/app-ci/.github/workflows/ios-ci.yml@v1
+#       with:
+#         project: MyApp.xcodeproj
+#         scheme: MyApp
+#         checks: |
+#           python3 tools/check-version.py
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder holding project.yml or the .xcodeproj
+        type: string
+        default: ios
+      xcodegen:
+        description: Run `xcodegen generate` first (the .xcodeproj is not committed)
+        type: boolean
+        default: true
+      project:
+        description: The .xcodeproj, relative to working-directory
+        type: string
+        required: true
+      scheme:
+        type: string
+        required: true
+      checks:
+        description: Fast checks run from the repository root before the build (shell, one per line)
+        type: string
+        default: ''
+      runs-on:
+        type: string
+        default: macos-15
+      timeout-minutes:
+        type: number
+        default: 40
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Not pinned to an Xcode.app: a pinned Xcode once had no simulator
+      # runtimes, so every destination resolved to "My Mac". The image
+      # default ships with matching simulators.
+      - name: Show the toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      # Seconds, before the ten-minute build.
+      - name: Fast checks
+        if: inputs.checks != ''
+        working-directory: .
+        env:
+          CHECKS: ${{ inputs.checks }}
+        run: bash -euo pipefail -c "$CHECKS"
+
+      - name: Generate the Xcode project
+        if: inputs.xcodegen
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick a simulator
+        id: simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          for runtime, entries in json.load(sys.stdin)["devices"].items():
+              if "iOS" not in runtime:
+                  continue
+              for device in entries:
+                  if device.get("isAvailable") and "iPhone" in device["name"]:
+                      print(device["udid"])
+                      raise SystemExit
+          ')
+          if [ -z "$udid" ]; then
+            echo "::error::No iOS simulator is available on this runner; tests cannot run."
+            exit 1
+          fi
+          echo "Using simulator $udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        env:
+          PROJECT: ${{ inputs.project }}
+          SCHEME: ${{ inputs.scheme }}
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify

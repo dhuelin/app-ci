@@ -1,0 +1,85 @@
+name: Android CI
+
+# Reusable. Fast checks, then a Gradle build and unit tests on Linux.
+#
+# Caller (.github/workflows/android.yml):
+#
+#   on:
+#     push:
+#       branches: [dev]
+#       paths: ['android/**', 'VERSION', '.github/workflows/android.yml']
+#     pull_request:
+#       paths: ['android/**', 'VERSION', '.github/workflows/android.yml']
+#   concurrency:
+#     group: android-${{ github.ref }}
+#     cancel-in-progress: ${{ github.base_ref != 'main' }}
+#   permissions:
+#     contents: read
+#   jobs:
+#     android:
+#       uses: dhuelin/app-ci/.github/workflows/android-ci.yml@v1
+#       with:
+#         checks: python3 tools/check-version.py
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: android
+      java-version:
+        type: string
+        default: '17'
+      checks:
+        description: Fast checks run from the repository root before Gradle (shell, one per line)
+        type: string
+        default: ''
+      gradle-tasks:
+        type: string
+        default: ':app:assembleDebug :app:testDebugUnitTest'
+      report-path:
+        description: Uploaded when the build fails, relative to the repository root
+        type: string
+        default: android/app/build/reports/tests/
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Assemble and unit test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fast checks
+        if: inputs.checks != ''
+        working-directory: .
+        env:
+          CHECKS: ${{ inputs.checks }}
+        run: bash -euo pipefail -c "$CHECKS"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: ${{ inputs.java-version }}
+          distribution: temurin
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Gradle
+        env:
+          TASKS: ${{ inputs.gradle-tasks }}
+        run: |
+          read -r -a tasks <<< "$TASKS"
+          ./gradlew "${tasks[@]}"
+
+      - name: Upload test report on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-test-report
+          path: ${{ inputs.report-path }}
+          retention-days: 7

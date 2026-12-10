@@ -1,0 +1,72 @@
+# app-ci
+
+Shared CI and policies for dhuelin's apps.
+
+- **[POLICIES.md](POLICIES.md)**: how every app is built, reviewed, released
+  and run. Each app's `CLAUDE.md` points here.
+- **Reusable workflows** in `.github/workflows/`. Apps call them from thin
+  workflow files that keep their own triggers, path filters and concurrency.
+- New apps start from [dhuelin/app-template](https://github.com/dhuelin/app-template),
+  which already calls these.
+
+This repository is public on purpose: a public app repository can only call
+reusable workflows from a public repository. It holds no secrets; apps pass
+their own with `secrets: inherit`.
+
+## Workflows
+
+| Workflow | What it does | Runner |
+|---|---|---|
+| `branch-name.yml` | `feature/` or `bugfix/` into dev, only dev into main | Linux |
+| `ios-ci.yml` | Fast checks, XcodeGen, `xcodebuild test` once. Skips draft PRs | macOS |
+| `ios-testflight.yml` | Archive, cloud-sign, upload to TestFlight (dev = internal only) | macOS |
+| `ios-nightly.yml` | Starts the TestFlight workflow on dev only if the app changed | Linux |
+| `android-ci.yml` | Fast checks, Gradle assemble + unit tests | Linux |
+| `android-release.yml` | Signed .aab, GitHub release asset, Play upload on tags | Linux |
+
+Each file starts with a comment that shows a complete caller. Inputs named
+`checks` take shell lines run from the repository root before the slow part,
+so each app plugs in its own scripts (version, translations, accessibility).
+
+## Versions
+
+Apps call `@v1`. A change that keeps every existing caller working moves the
+`v1` tag forward (`git tag -f v1 && git push -f origin v1`) after it was
+tried on one app. A change that would break a caller becomes `v2`, and apps
+move over one at a time.
+
+To try a change before moving `v1`, point one app's caller at the branch:
+`uses: dhuelin/app-ci/.github/workflows/ios-ci.yml@feature/my-change`.
+
+## Secrets an app sets
+
+Repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | Used by | Notes |
+|---|---|---|
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` | ios-testflight | App Store Connect Team key; one key serves every app of the team |
+| `IOS_DEV_CERT_P12`, `IOS_DEV_CERT_PASSWORD` | ios-testflight | See below; same certificate for every app |
+
+On the `android-release` environment:
+
+| Secret / variable | Notes |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Upload key, one per app |
+| `PLAY_SERVICE_ACCOUNT_JSON` | Optional. Without it the bundle is only an artifact |
+| `PLAY_TRACK` (variable) | Default `internal` |
+| `PLAY_RELEASE_STATUS` (variable) | `draft` until the app's first Play review, then unset |
+
+### iOS signing certificate
+
+The archive needs an Apple Development identity. Without a stored one, Xcode
+creates a new certificate on every run; they pile up until Apple refuses new
+ones, and each revoke e-mails the account holder. So:
+
+1. In Xcode → Settings → Accounts → Manage Certificates, create an Apple
+   Development certificate.
+2. In Keychain Access → My Certificates, export **the certificate row** (not
+   the key row) as a .p12 with a password.
+3. `base64 -i cert.p12 | pbcopy` and save it as `IOS_DEV_CERT_P12`; the
+   password as `IOS_DEV_CERT_PASSWORD`.
+
+It lasts a year. The workflow warns 30 days before it expires.
