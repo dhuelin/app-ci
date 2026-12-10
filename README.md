@@ -30,10 +30,11 @@ so each app plugs in its own scripts (version, translations, accessibility).
 
 ## Versions
 
-Apps call `@v1`. A change that keeps every existing caller working moves the
-`v1` tag forward (`git tag -f v1 && git push -f origin v1`) after it was
-tried on one app. A change that would break a caller becomes `v2`, and apps
-move over one at a time.
+Apps call `@v1`. `v1` is a branch (it can move forward without tag
+rewrites): a change that keeps every existing caller working is merged into
+`main`, tried on one app, then `v1` is fast-forwarded to it
+(`git push origin main:v1`). A change that would break a caller goes on a new
+`v2` branch, and apps move over one at a time.
 
 To try a change before moving `v1`, point one app's caller at the branch:
 `uses: dhuelin/app-ci/.github/workflows/ios-ci.yml@feature/my-change`.
