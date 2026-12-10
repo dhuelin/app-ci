@@ -170,7 +170,7 @@ jobs:
       # App Store Connect only takes builds made with a current SDK.
       - name: Newest Xcode
         run: |
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|rc' | sort -V | tail -1)
+          xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 

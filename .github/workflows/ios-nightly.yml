@@ -68,12 +68,12 @@ jobs:
           fi
           base=$(jq -r '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // empty' <<< "$list")
           head=$(git rev-parse HEAD)
-          read -r -a paths <<< "$PATHS"
+          read -r -a path_list <<< "$PATHS"
           if [ -z "$base" ]; then
             why="no earlier $BRANCH build found"
           elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             why="last built commit ${base:0:7} no longer exists"
-          elif git diff --quiet "$base" "$head" -- "${paths[@]}"; then
+          elif git diff --quiet "$base" "$head" -- "${path_list[@]}"; then
             echo "::notice::No iOS change on $BRANCH since the last build (${base:0:7}); no build tonight."
             exit 0
           else

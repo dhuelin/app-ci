@@ -73,8 +73,8 @@ jobs:
         env:
           TASKS: ${{ inputs.gradle-tasks }}
         run: |
-          read -r -a tasks <<< "$TASKS"
-          ./gradlew "${tasks[@]}"
+          read -r -a task_list <<< "$TASKS"
+          ./gradlew "${task_list[@]}"
 
       - name: Upload test report on failure
         if: failure()
