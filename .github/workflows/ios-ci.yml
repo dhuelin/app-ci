@@ -36,6 +36,10 @@ on:
         description: Folder holding project.yml or the .xcodeproj
         type: string
         default: ios
+      action:
+        description: test (build and run the tests) or build (compile only, for a scheme without tests)
+        type: string
+        default: test
       xcodegen:
         description: Run `xcodegen generate` first (the .xcodeproj is not committed)
         type: boolean
@@ -49,6 +53,30 @@ on:
         required: true
       checks:
         description: Fast checks run from the repository root before the build (shell, one per line)
+        type: string
+        default: ''
+      node-version:
+        description: Set up Node (with npm cache) first, e.g. '22'. Empty = no Node.
+        type: string
+        default: ''
+      prepare:
+        description: >-
+          Run from the repository root after checkout and toolchain setup, before
+          the checks (e.g. fetch a private submodule, npm ci, build web assets,
+          cap sync). The secrets named in env-secret-1..4 are set as environment
+          variables of the same name here and in checks.
+        type: string
+        default: ''
+      env-secret-1:
+        type: string
+        default: ''
+      env-secret-2:
+        type: string
+        default: ''
+      env-secret-3:
+        type: string
+        default: ''
+      env-secret-4:
         type: string
         default: ''
       runs-on:
@@ -83,13 +111,50 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
 
+      # Puts the secrets named in env-secret-1..4 into a file that prepare
+      # and checks source; only those secrets, not every inherited one.
+      - name: Named secrets
+        working-directory: .
+        env:
+          N1: ${{ inputs.env-secret-1 }}
+          V1: ${{ inputs.env-secret-1 != '' && secrets[inputs.env-secret-1] || '' }}
+          N2: ${{ inputs.env-secret-2 }}
+          V2: ${{ inputs.env-secret-2 != '' && secrets[inputs.env-secret-2] || '' }}
+          N3: ${{ inputs.env-secret-3 }}
+          V3: ${{ inputs.env-secret-3 != '' && secrets[inputs.env-secret-3] || '' }}
+          N4: ${{ inputs.env-secret-4 }}
+          V4: ${{ inputs.env-secret-4 != '' && secrets[inputs.env-secret-4] || '' }}
+        run: |
+          : > "$RUNNER_TEMP/named-secrets.sh"
+          chmod 600 "$RUNNER_TEMP/named-secrets.sh"
+          for i in 1 2 3 4; do
+            n="N$i"; v="V$i"
+            [ -n "${!n}" ] || continue
+            [ -n "${!v}" ] || echo "::warning::Secret ${!n} is not set."
+            printf 'export %s=%q\n' "${!n}" "${!v}" >> "$RUNNER_TEMP/named-secrets.sh"
+          done
+
+      - name: Set up Node
+        if: inputs.node-version != ''
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - name: Prepare
+        if: inputs.prepare != ''
+        working-directory: .
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; $PREPARE"
+
       # Seconds, before the ten-minute build.
       - name: Fast checks
         if: inputs.checks != ''
         working-directory: .
         env:
           CHECKS: ${{ inputs.checks }}
-        run: bash -euo pipefail -c "$CHECKS"
+        run: bash -euo pipefail -c "source \"\$RUNNER_TEMP/named-secrets.sh\"; $CHECKS"
 
       - name: Generate the Xcode project
         if: inputs.xcodegen
@@ -98,6 +163,7 @@ jobs:
           xcodegen generate
 
       - name: Pick a simulator
+        if: inputs.action == 'test'
         id: simulator
         run: |
           udid=$(xcrun simctl list devices available --json | python3 -c '
@@ -118,6 +184,7 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Test
+        if: inputs.action == 'test'
         env:
           PROJECT: ${{ inputs.project }}
           SCHEME: ${{ inputs.scheme }}
@@ -130,3 +197,23 @@ jobs:
             -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO \
             | xcbeautify
+
+      - name: Build
+        if: inputs.action == 'build'
+        env:
+          PROJECT: ${{ inputs.project }}
+          SCHEME: ${{ inputs.scheme }}
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify
+
+      - name: Remove named secrets
+        if: always()
+        working-directory: .
+        run: rm -f "$RUNNER_TEMP/named-secrets.sh"
