@@ -1,0 +1,2 @@
+<resources><string name="app_name" translatable="false">App</string><string name="hello">Hello %1$s</string>
+<plurals name="eps"><item quantity="one">One episode</item><item quantity="other">%d episodes</item></plurals></resources>

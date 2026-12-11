@@ -1,0 +1,2 @@
+<resources><string name="hello">Hallo %1$s</string>
+<plurals name="eps"><item quantity="one">Eine Folge</item><item quantity="other">%d Folgen</item></plurals></resources>

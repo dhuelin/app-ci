@@ -23,6 +23,7 @@ their own with `secrets: inherit`.
 | `ios-nightly.yml` | Starts the TestFlight workflow on dev only if the app changed | Linux |
 | `android-ci.yml` | Fast checks, Gradle assemble + unit tests | Linux |
 | `android-release.yml` | Signed .aab, GitHub release asset, Play upload on tags | Linux |
+| `translations.yml` | Every translation complete, placeholders and plurals intact, languages declared to the OS (`tools/check-translations.py`, the app's `l10n.json`) | Linux |
 
 iOS builds run on GitHub's `xcode-27` image by default (`runs-on` input to
 override). Built with the iOS 27 SDK an app must use the UIScene life cycle

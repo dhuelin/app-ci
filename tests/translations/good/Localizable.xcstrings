@@ -1,0 +1,7 @@
+{"sourceLanguage": "en", "version": "1.0", "strings": {
+ "Done": {"localizations": {"de": {"stringUnit": {"state": "translated", "value": "Fertig"}}}},
+ "%lld episodes": {"localizations": {
+   "en": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "One episode"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld episodes"}}}}},
+   "de": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "Eine Folge"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld Folgen"}}}}}}},
+ "debug-only": {"shouldTranslate": false}
+}}

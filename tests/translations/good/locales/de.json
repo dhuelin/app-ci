@@ -1,0 +1,1 @@
+{"home": {"title": "Start", "greeting": "Hallo {name}"}, "games": "{count, plural, one {# Spiel} other {# Spiele}}", "eps_one": "{{count}} Folge", "eps_other": "{{count}} Folgen"}
