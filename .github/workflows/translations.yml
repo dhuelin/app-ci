@@ -1,0 +1,59 @@
+name: Translations
+
+# Reusable. Checks every translation against the source language with
+# tools/check-translations.py from this repository, driven by the app's
+# l10n.json (see the script's docstring). Linux, seconds, no toolchain.
+#
+# Caller (.github/workflows/translations.yml):
+#
+#   on:
+#     pull_request:
+#       paths: ['l10n.json', '**/*.strings', '**/*.xcstrings', '**/res/values*/*.xml',
+#               '**/locales/**/*.json', '**/locales_config.xml', '**/Info.plist',
+#               '**/app.json', '.github/workflows/translations.yml']
+#     push:
+#       branches: [dev]
+#       paths: [same as above]
+#
+# Path-filtered, so do not make it a required status check (a PR that skips
+# it would wait forever). If you pin this call by SHA, pass the same SHA as
+# app-ci-ref.
+#   permissions:
+#     contents: read
+#   jobs:
+#     translations:
+#       uses: dhuelin/app-ci/.github/workflows/translations.yml@v1
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path of l10n.json, relative to the repository root
+        type: string
+        default: l10n.json
+      app-ci-ref:
+        description: Ref of dhuelin/app-ci to take the checker from (keep in step with the @ref of this call)
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Translations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dhuelin/app-ci
+          ref: ${{ inputs.app-ci-ref }}
+          path: .app-ci
+          persist-credentials: false
+      - name: Check translations
+        env:
+          CONFIG: ${{ inputs.config }}
+        run: python3 .app-ci/tools/check-translations.py "$CONFIG"

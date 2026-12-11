@@ -1,0 +1,6 @@
+{
+ "eps_one": "{{count}} épisode",
+ "eps_many": "{{count}} d'épisodes",
+ "eps_other": "{{count}} épisodes",
+ "step": "Étape un"
+}

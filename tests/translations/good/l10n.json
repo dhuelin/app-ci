@@ -1,0 +1,59 @@
+{
+ "source": "en",
+ "languages": [
+  "de",
+  "fr",
+  "ja"
+ ],
+ "declarations": {
+  "android": "res/xml/locales_config.xml"
+ },
+ "catalogues": [
+  {
+   "name": "xc",
+   "format": "xcstrings",
+   "path": "Localizable.xcstrings"
+  },
+  {
+   "name": "android",
+   "format": "android",
+   "base": "res/values/strings.xml",
+   "translations": {
+    "de": "res/values-de/strings.xml",
+    "fr": "res/values-fr/strings.xml",
+    "ja": "res/values-ja/strings.xml"
+   }
+  },
+  {
+   "name": "web",
+   "format": "json",
+   "base": "locales/en.json",
+   "translations": {
+    "de": "locales/de.json",
+    "fr": "locales/fr.json",
+    "ja": "locales/ja.json"
+   }
+  },
+  {
+   "name": "strings",
+   "format": "strings",
+   "base": "en.lproj/Localizable.strings",
+   "translations": {
+    "de": "de.lproj/Localizable.strings",
+    "fr": "fr.lproj/Localizable.strings",
+    "ja": "ja.lproj/Localizable.strings"
+   }
+  },
+  {
+   "name": "i18n",
+   "format": "json",
+   "plurals": "i18next",
+   "base": "i18n/en.json",
+   "translations": {
+    "de": "i18n/de.json",
+    "fr": "i18n/fr.json",
+    "ja": "i18n/ja.json"
+   }
+  }
+ ]
+}

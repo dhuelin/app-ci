@@ -1,0 +1,9 @@
+{
+ "home": {
+  "title": "Accueil",
+  "greeting": "Salut {name}"
+ },
+ "games": "{count, plural, one {# partie} many {# de parties} other {# parties}}",
+ "who": "{gender, select, female {Elle} male {Il} other {Iel}} a gagné",
+ "left": "{n, plural, one {# restant} many {# de restants} other {# restants}}"
+}

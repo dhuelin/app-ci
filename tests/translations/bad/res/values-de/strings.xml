@@ -1,0 +1,1 @@
+<resources xmlns:android="http://schemas.android.com/apk/res/android"><string name="hello">Hallo</string><string name="pct">%.1f %%</string><string-array name="tabs"><item>Start</item></string-array><plurals name="eps"><item quantity="one">Eine Folge</item></plurals></resources>
