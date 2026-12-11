@@ -26,8 +26,9 @@ their own with `secrets: inherit`.
 
 iOS builds run on GitHub's `xcode-27` image by default (`runs-on` input to
 override). Built with the iOS 27 SDK an app must use the UIScene life cycle
-and have a launch screen, or it does not launch; SwiftUI apps and Capacitor 8
-already do.
+and have a launch screen (`UILaunchScreen` or a storyboard in Info.plist),
+or it does not launch. A SwiftUI `App` already uses scenes; a UIKit or
+Capacitor app needs a `SceneDelegate` and `UIApplicationSceneManifest`.
 
 Each file starts with a comment that shows a complete caller. Every build
 workflow takes:
