@@ -219,7 +219,9 @@ jobs:
         run: |
           xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | grep -E "Xcode_${XCODE_VERSION}" | sort -V | tail -1 || true)
           if [ -z "$xcode" ]; then
-            echo "::error::No stable Xcode ${XCODE_VERSION} on this runner. Installed: $(ls -d /Applications/Xcode_*.app | xargs -n1 basename | tr '\n' ' ')"
+            installed=""
+            for app in /Applications/Xcode_*.app; do installed="$installed ${app#/Applications/}"; done
+            echo "::error::No stable Xcode ${XCODE_VERSION} on this runner. Installed:$installed"
             exit 1
           fi
           sudo xcode-select -s "$xcode"
