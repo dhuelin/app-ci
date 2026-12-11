@@ -121,6 +121,13 @@ on:
       runs-on:
         type: string
         default: macos-15
+      xcode-version:
+        description: >-
+          Major Xcode version to build with, e.g. '26'. Empty = newest stable.
+          Pin it when the app is not ready for the newest SDK (e.g. iOS 27
+          requires the UIScene life cycle for apps built with Xcode 27).
+        type: string
+        default: ''
     secrets:
       ASC_KEY_ID:
         required: false
@@ -207,8 +214,14 @@ jobs:
 
       # App Store Connect only takes builds made with a current SDK.
       - name: Newest Xcode
+        env:
+          XCODE_VERSION: ${{ inputs.xcode-version }}
         run: |
-          xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | sort -V | tail -1)
+          xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | grep -E "Xcode_${XCODE_VERSION}" | sort -V | tail -1 || true)
+          if [ -z "$xcode" ]; then
+            echo "::error::No stable Xcode ${XCODE_VERSION} on this runner. Installed: $(ls -d /Applications/Xcode_*.app | xargs -n1 basename | tr '\n' ' ')"
+            exit 1
+          fi
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 
