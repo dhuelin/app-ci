@@ -51,9 +51,16 @@ on:
         type: boolean
         default: true
       project:
-        description: The .xcodeproj, relative to working-directory
+        description: The .xcodeproj, relative to working-directory (or set workspace)
         type: string
-        required: true
+        default: ''
+      workspace:
+        description: >-
+          The .xcworkspace, relative to working-directory, for apps with
+          CocoaPods (e.g. Expo after `expo prebuild` and `pod install` in
+          prepare). Used instead of project when set.
+        type: string
+        default: ''
       scheme:
         type: string
         required: true
@@ -85,6 +92,10 @@ on:
         default: main
       node-version:
         description: Set up Node (with npm cache) first, e.g. '22'. Empty = no Node.
+        type: string
+        default: ''
+      node-cache-dependency-path:
+        description: Lock file(s) for the npm cache when not at the root, e.g. mobile/package-lock.json
         type: string
         default: ''
       prepare:
@@ -239,6 +250,7 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
           cache: npm
+          cache-dependency-path: ${{ inputs.node-cache-dependency-path }}
 
       - name: Prepare
         if: inputs.prepare != ''
@@ -313,10 +325,19 @@ jobs:
           TEAM_ID: ${{ inputs.team-id }}
           VERSION_COMMAND: ${{ inputs.version-command }}
           PROJECT: ${{ inputs.project }}
+          WORKSPACE: ${{ inputs.workspace }}
           SCHEME: ${{ inputs.scheme }}
           BUILD_NUMBER: ${{ steps.number.outputs.value }}
         run: |
           set -o pipefail
+          if [ -n "$WORKSPACE" ]; then
+            container=(-workspace "$WORKSPACE")
+          elif [ -n "$PROJECT" ]; then
+            container=(-project "$PROJECT")
+          else
+            echo "::error::Set the project or the workspace input."
+            exit 1
+          fi
           extra=()
           [ -z "$TEAM_ID" ] || extra+=("DEVELOPMENT_TEAM=$TEAM_ID" "CODE_SIGN_STYLE=Automatic")
           if [ -n "$VERSION_COMMAND" ]; then
@@ -328,7 +349,7 @@ jobs:
             extra+=("MARKETING_VERSION=$version")
           fi
           xcodebuild archive \
-            -project "$PROJECT" \
+            "${container[@]}" \
             -scheme "$SCHEME" \
             -configuration Release \
             -destination 'generic/platform=iOS' \

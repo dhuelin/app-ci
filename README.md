@@ -37,7 +37,10 @@ workflow takes:
 
 `ios-ci` also takes `action: build` for a scheme without tests, and
 `ios-testflight` takes `team-id` and `version-command` (for apps whose version
-lives in `package.json`).
+lives in `package.json`), and `workspace` instead of `project` for CocoaPods
+apps such as Expo (run `expo prebuild` and `pod install` in `prepare`).
+`node-cache-dependency-path` points the npm cache at a lock file that is not
+at the root (e.g. `mobile/package-lock.json`).
 
 ## Versions
 
