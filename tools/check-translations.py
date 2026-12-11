@@ -75,7 +75,7 @@ from typing import NamedTuple
 
 # %% first so it is skipped; then [index$] flags width .precision length type.
 PRINTF = re.compile(
-    r"%%|%#@\w+@|%(?:(\d+)\$)?[-+#0,(]*\d*(?:\.\d+)?(hh|h|ll|l|q|z|t|j|L)?([@dDiuUxXoOfFeEgGaAcCsSp])"
+    r"%%|%(?:\d+\$)?#@\w+@|%(?:(\d+)\$)?[-+#0,(]*\d*(?:\.\d+)?(hh|h|ll|l|q|z|t|j|L)?([@dDiuUxXoOfFeEgGaAcCsSp])"
 )
 SUBSTITUTION = re.compile(r"%(?:\d+\$)?#@(\w+)@")
 I18NEXT = re.compile(r"\{\{\s*([A-Za-z_][\w.]*)\s*(?:,[^}]*)?\}\}")
@@ -121,7 +121,7 @@ class ConfigError(Exception):
 def printf_args(text: str) -> set[tuple[int, str]]:
     found, position = set(), 0
     for match in PRINTF.finditer(text):
-        if match.group(0) == "%%" or match.group(0).startswith("%#@"):
+        if match.group(0) == "%%" or "#@" in match.group(0):
             continue
         position += 1
         index = int(match.group(1)) if match.group(1) else position
@@ -340,7 +340,8 @@ def compare(where: str, language: str, base: Entries, translated: Entries, style
     problems: Problems = []
     primary = language.split("-")[0].lower()
     required = CLDR.get(primary, {"other"})
-    exact = EXACT_FORMS.get(primary, set())
+    # Apple and i18next pick `zero` for exactly 0 (except Latvian, whose zero is 10-20, 30, ...).
+    exact = EXACT_FORMS.get(primary, set()) | ({"zero"} if primary != "lv" else set())
 
     for key in sorted(base.keys() - translated.keys()):
         problems.append(f"{where} {key!r} has no translation")
@@ -432,7 +433,7 @@ def declared_languages(kind: str, path: Path) -> set[str]:
             return {t.lower() for t in plistlib.load(handle).get("CFBundleLocalizations", [])}
     if kind == "expo":
         app = json.loads(path.read_text(encoding="utf-8"))
-        app = app.get("expo", app)
+        app = app.get("expo", app) if isinstance(app, dict) else {}
         return {t.lower() for t in app.get("ios", {}).get("infoPlist", {}).get("CFBundleLocalizations", [])}
     raise ConfigError(f"unknown declaration kind {kind!r} (use android, ios or expo)")
 
