@@ -109,7 +109,11 @@ on:
         default: ''
       runs-on:
         type: string
-        default: macos-15
+        # Xcode 27 on macOS 27 (Apple Silicon): the current SDK, which App
+        # Store Connect requires from April 2027. Built with it, apps must use
+        # the UIScene life cycle and have a launch screen, or they do not
+        # launch.
+        default: xcode-27
     secrets:
       ASC_KEY_ID:
         required: false
@@ -197,8 +201,10 @@ jobs:
       # App Store Connect only takes builds made with a current SDK.
       - name: Newest Xcode
         run: |
-          xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
+          shopt -s nullglob
+          xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | sort -V | tail -1 || true)
+          # An image with one Xcode may only have /Applications/Xcode.app.
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
           xcodebuild -version
 
       - name: Write the API key
