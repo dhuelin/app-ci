@@ -18,11 +18,17 @@ their own with `secrets: inherit`.
 | Workflow | What it does | Runner |
 |---|---|---|
 | `branch-name.yml` | `feature/` or `bugfix/` into dev, only dev into main | Linux |
-| `ios-ci.yml` | Fast checks, XcodeGen, `xcodebuild test` once. Skips draft PRs | macOS |
-| `ios-testflight.yml` | Archive, cloud-sign, upload to TestFlight (dev = internal only) | macOS |
+| `ios-ci.yml` | Fast checks, XcodeGen, `xcodebuild test` once. Skips draft PRs | macOS 27, Xcode 27 |
+| `ios-testflight.yml` | Archive, cloud-sign, upload to TestFlight (dev = internal only) | macOS 27, Xcode 27 |
 | `ios-nightly.yml` | Starts the TestFlight workflow on dev only if the app changed | Linux |
 | `android-ci.yml` | Fast checks, Gradle assemble + unit tests | Linux |
 | `android-release.yml` | Signed .aab, GitHub release asset, Play upload on tags | Linux |
+
+iOS builds run on GitHub's `xcode-27` image by default (`runs-on` input to
+override). Built with the iOS 27 SDK an app must use the UIScene life cycle
+and have a launch screen (`UILaunchScreen` or a storyboard in Info.plist),
+or it does not launch. A SwiftUI `App` already uses scenes; a UIKit or
+Capacitor app needs a `SceneDelegate` and `UIApplicationSceneManifest`.
 
 Each file starts with a comment that shows a complete caller. Every build
 workflow takes:
