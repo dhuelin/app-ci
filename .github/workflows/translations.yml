@@ -8,12 +8,16 @@ name: Translations
 #
 #   on:
 #     pull_request:
-#       paths: ['l10n.json', '**/*.strings', '**/*.xcstrings', '**/res/values*/strings.xml',
-#               '**/locales/*.json', '**/locales_config.xml', '**/Info.plist',
-#               '.github/workflows/translations.yml']
+#       paths: ['l10n.json', '**/*.strings', '**/*.xcstrings', '**/res/values*/*.xml',
+#               '**/locales/**/*.json', '**/locales_config.xml', '**/Info.plist',
+#               '**/app.json', '.github/workflows/translations.yml']
 #     push:
 #       branches: [dev]
 #       paths: [same as above]
+#
+# Path-filtered, so do not make it a required status check (a PR that skips
+# it would wait forever). If you pin this call by SHA, pass the same SHA as
+# app-ci-ref.
 #   permissions:
 #     contents: read
 #   jobs:

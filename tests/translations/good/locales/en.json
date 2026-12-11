@@ -1,1 +1,8 @@
-{"home": {"title": "Home", "greeting": "Hi {name}"}, "games": "{count, plural, one {# game} other {# games}}", "eps_one": "{{count}} episode", "eps_other": "{{count}} episodes"}
+{
+ "home": {
+  "title": "Home",
+  "greeting": "Hi {name}"
+ },
+ "games": "{count, plural, one {# game} other {# games}}",
+ "who": "{gender, select, female {She} male {He} other {They}} won"
+}

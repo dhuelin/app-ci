@@ -1,1 +1,1 @@
-<locale-config xmlns:android="http://schemas.android.com/apk/res/android"><locale android:name="en"/><locale android:name="fr"/></locale-config>
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android"><locale android:name="en"/><locale android:name="fr"/><locale android:name="ja"/><locale android:name="it"/></locale-config>

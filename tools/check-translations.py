@@ -28,23 +28,36 @@ Driven by `l10n.json` at the root of the app repository:
       ]
     }
 
-`languages` are the translations the app ships (not the source). Every
-catalogue must cover all of them. Formats: `xcstrings` (one String Catalog
-holding every language), `strings` (Apple .strings, one file per language),
-`android` (strings.xml with <plurals>), `json` (nested or flat; ICU
-`{name}` / `{n, plural, ...}` or i18next `{{name}}` and `_one`/`_other` keys).
+`languages` are the translations the app ships (not the source); an app that
+is translation-ready but ships only its source has `"languages": []`. Every
+catalogue must cover all of them.
+
+Formats:
+- `xcstrings`: one String Catalog with every language (plural and device
+  variations, substitutions). Also for `InfoPlist.xcstrings`.
+- `strings`: Apple .strings, one UTF-8 or UTF-16 file per language.
+- `android`: strings.xml with <plurals> and <string-array>.
+- `json`: nested or flat. Plurals as ICU (`{n, plural, one {...} other {...}}`,
+  the default) or, with `"plurals": "i18next"` on the catalogue, as
+  `key_one` / `key_other` keys.
 
 `declarations` (optional) are where the OS learns which languages exist:
-Android's locales_config.xml (per-app language setting) and, for apps whose
-copy is not in .lproj folders (Capacitor, React Native), CFBundleLocalizations
-in Info.plist. Each must list the source and every language.
+`android` (locales_config.xml; omit it when Gradle generates the file with
+generateLocaleConfig), `ios` (CFBundleLocalizations in an Info.plist, for apps
+whose copy is not in .lproj folders) and `expo` (app.json:
+ios.infoPlist.CFBundleLocalizations). Each must list the source and every
+language.
 
 Checked:
-- every source key has a non-empty translation; extra keys are reported
-  (usually a key reworded on one side only);
-- placeholders match: printf specifiers as a multiset (order may change),
-  named placeholders as a set;
-- plurals: a translated plural has an `other` form;
+- every source key has a translation, which is not empty and not marked
+  "needs review"; keys only in a translation are reported (usually reworded
+  on one side only);
+- printf placeholders match as (argument, type) pairs, so `%@` may become
+  `%1$@`; named placeholders (`{name}`, `{{name}}`, `%#@name@`) match as sets;
+- plurals: a plain string and a plural count as the same key (Japanese needs
+  no plural forms); a translated plural has every CLDR category its language
+  needs, its `other` (and `few`/`many`) forms keep the number, and only
+  `zero`/`one`/`two` may drop it; ICU plural and select have an `other`;
 - every language is declared to the OS.
 
     python3 tools/check-translations.py [path/to/l10n.json]
@@ -59,164 +72,293 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PRINTF = re.compile(r"%(?:\d+\$)?(?:lld|ld|lu|[sdfi@])")
-# {name}, {count, plural, ...} (ICU) and {{name}} (i18next). Apostrophe-quoted
-# ICU literals are rare enough in app copy to ignore.
-NAMED = re.compile(r"\{\{?\s*([A-Za-z_][\w.]*)\s*(?:\}|,)")
+# %% first so it is skipped; then [index$] flags width .precision length type.
+PRINTF = re.compile(
+    r"%%|%(?:(\d+)\$)?[-+ #0']*\d*(?:\.\d+)?(hh|h|ll|l|q|z|t|j|L)?([@dDiuUxXoOfFeEgGaAcCsSp])"
+)
+SUBSTITUTION = re.compile(r"%(?:\d+\$)?#@(\w+)@")
+I18NEXT = re.compile(r"\{\{\s*([A-Za-z_][\w.]*)\s*(?:,[^}]*)?\}\}")
 PLURAL_SUFFIX = re.compile(r"_(zero|one|two|few|many|other)$")
-STRINGS_ENTRY = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;\s*$')
+STRINGS_ENTRY = re.compile(r'"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;', re.S)
+COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 
-Entries = dict[str, str]
+# CLDR cardinal categories an app must give (integers and decimals), for the
+# languages likely to ship. Unknown languages only need `other`.
+CLDR = {
+    **dict.fromkeys(["en", "de", "nl", "sv", "da", "nb", "fi", "et", "el", "hu", "tr", "bg"], {"one", "other"}),
+    **dict.fromkeys(["fr", "es", "it", "pt", "ca"], {"one", "many", "other"}),
+    **dict.fromkeys(["ru", "uk", "pl", "cs", "sk", "lt"], {"one", "few", "many", "other"}),
+    **dict.fromkeys(["hr", "sr", "bs"], {"one", "few", "other"}),
+    **dict.fromkeys(["ja", "zh", "ko", "vi", "th", "id", "ms"], {"other"}),
+    "ar": {"zero", "one", "two", "few", "many", "other"},
+    "he": {"one", "two", "other"},
+}
+MAY_DROP_NUMBER = {"zero", "one", "two"}
 
 
-# ---------- readers: each returns {key: text}; plural forms as key[form] ----------
+class ConfigError(Exception):
+    pass
 
-def read_strings(path: Path) -> Entries:
-    entries: Entries = {}
-    inside_comment = False
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if inside_comment:
-            inside_comment = "*/" not in line
+
+# ---------- one text: its placeholders, and any ICU plurals inside it ----------
+
+def printf_args(text: str) -> set[tuple[int, str]]:
+    found, position = set(), 0
+    for match in PRINTF.finditer(text):
+        if match.group(0) == "%%":
             continue
-        if not line or line.startswith("//"):
-            continue
-        if line.startswith("/*"):
-            inside_comment = "*/" not in line
-            continue
-        match = STRINGS_ENTRY.match(line)
-        if match:
-            entries[match.group(1).replace('\\"', '"')] = match.group(2)
-    return entries
+        position += 1
+        index = int(match.group(1)) if match.group(1) else position
+        found.add((index, (match.group(2) or "") + match.group(3)))
+    return found
 
 
-def read_android(path: Path) -> Entries:
+def icu(text: str) -> tuple[set[str], list[tuple[str, str, set[str]]]]:
+    """Argument names, and (name, kind, branch keys) for each plural/select."""
+    names: set[str] = set()
+    choices: list[tuple[str, str, set[str]]] = []
+
+    def argument(i: int) -> int:  # text[i] == "{"; returns index after the matching "}"
+        end = i + 1
+        while end < len(text) and text[end] not in "},{":
+            end += 1
+        name = text[i + 1:end].strip()
+        if re.fullmatch(r"[A-Za-z_][\w.]*|\d+", name):
+            names.add(name)
+        if end < len(text) and text[end] == ",":
+            close = end + 1
+            while close < len(text) and text[close] not in "},{":
+                close += 1
+            kind = text[end + 1:close].strip()
+            if kind in ("plural", "select", "selectordinal") and close < len(text) and text[close] == ",":
+                return branches(close + 1, name, kind)
+            end = close
+        depth = 1  # skip whatever else (number/date styles) up to the matching brace
+        while end < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        return end
+
+    def branches(i: int, name: str, kind: str) -> int:
+        keys: set[str] = set()
+        while i < len(text):
+            while i < len(text) and text[i].isspace():
+                i += 1
+            if i >= len(text) or text[i] == "}":
+                break
+            start = i
+            while i < len(text) and not text[i].isspace() and text[i] != "{":
+                i += 1
+            key = text[start:i].strip()
+            if key.startswith("offset:"):
+                continue
+            while i < len(text) and text[i].isspace():
+                i += 1
+            if i >= len(text) or text[i] != "{":
+                break
+            keys.add(key)
+            i = body(i + 1)
+        choices.append((name, kind, keys))
+        return i + 1
+
+    def body(i: int) -> int:  # literal text until the matching "}"
+        while i < len(text):
+            if text[i] == "{":
+                i = argument(i)
+            elif text[i] == "}":
+                return i + 1
+            else:
+                i += 1
+        return i
+
+    i = 0
+    while i < len(text):
+        i = argument(i) if text[i] == "{" else i + 1
+    return names, choices
+
+
+def named(text: str, style: str) -> set[str]:
+    found = set(SUBSTITUTION.findall(text))
+    if style == "icu":
+        found |= icu(text)[0]
+    elif style == "i18next":
+        found |= set(I18NEXT.findall(text))
+    return found
+
+
+# ---------- readers: {key: {form: text}}; form "" is a plain string ----------
+
+Entries = dict[str, dict[str, str]]
+Problems = list[str]
+
+
+def read_strings(path: Path, problems: Problems) -> Entries:
+    raw = path.read_bytes()
+    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
+    return {m.group(1).replace('\\"', '"'): {"": m.group(2)}
+            for m in STRINGS_ENTRY.finditer(COMMENT.sub("", text))}
+
+
+def read_android(path: Path, problems: Problems) -> Entries:
     entries: Entries = {}
     for element in ET.parse(path).getroot():
         if element.get("translatable") == "false":
             continue
         name = element.get("name")
         if element.tag == "string":
-            entries[name] = "".join(element.itertext())
+            entries[name] = {"": "".join(element.itertext())}
         elif element.tag == "plurals":
-            for item in element:
-                entries[f"{name}[{item.get('quantity')}]"] = "".join(item.itertext())
+            entries[name] = {f"plural.{i.get('quantity')}": "".join(i.itertext()) for i in element}
+        elif element.tag == "string-array":
+            for n, item in enumerate(element):
+                entries[f"{name}[{n}]"] = {"": "".join(item.itertext())}
     return entries
 
 
-def read_json(path: Path) -> Entries:
+def read_json(path: Path, problems: Problems, plurals: str = "icu") -> Entries:
     entries: Entries = {}
 
     def walk(node: object, prefix: str) -> None:
         if isinstance(node, dict):
             for key, value in node.items():
                 walk(value, f"{prefix}.{key}" if prefix else key)
+        elif isinstance(node, list):
+            for n, value in enumerate(node):
+                walk(value, f"{prefix}[{n}]")
         elif isinstance(node, str):
-            match = PLURAL_SUFFIX.search(prefix)
-            key = f"{prefix[:match.start()]}[{match.group(1)}]" if match else prefix
-            entries[key] = node
+            match = PLURAL_SUFFIX.search(prefix) if plurals == "i18next" else None
+            if match:
+                entries.setdefault(prefix[:match.start()], {})[f"plural.{match.group(1)}"] = node
+            else:
+                entries[prefix] = {"": node}
 
     walk(json.loads(path.read_text(encoding="utf-8")), "")
     return entries
 
 
-def read_xcstrings(path: Path) -> tuple[str, dict[str, Entries]]:
-    """Source language and {language: entries} from one String Catalog."""
+def read_xcstrings(path: Path, problems: Problems, source: str, name: str) -> tuple[str, dict[str, Entries]]:
+    """Source language and {language: entries} from one String Catalog.
+
+    Forms are variation paths, e.g. "device.iphone/plural.one"; a substitution
+    is its own key "key{name}"."""
     catalog = json.loads(path.read_text(encoding="utf-8"))
-    source = catalog.get("sourceLanguage", "en")
+    catalog_source = catalog.get("sourceLanguage", "en")
+    if catalog_source != source:
+        problems.append(f"[{name}] sourceLanguage is {catalog_source!r}, l10n.json says {source!r}")
     by_language: dict[str, Entries] = {}
 
-    def units(key: str, localization: dict) -> Entries:
-        found: Entries = {}
-        if "stringUnit" in localization:
-            unit = localization["stringUnit"]
-            if unit.get("state", "translated") in ("translated", "new") or unit.get("value"):
-                found[key] = unit.get("value", "")
-        for kind, variants in localization.get("variations", {}).items():
+    def collect(node: dict, path_: str, out: dict[str, str], where: str) -> None:
+        if "stringUnit" in node:
+            unit = node["stringUnit"]
+            state, value = unit.get("state", "translated"), unit.get("value", "")
+            if state == "needs_review":
+                problems.append(f"{where} needs review (the source changed)")
+            if value or state == "translated":
+                out[path_] = value
+        for kind, variants in node.get("variations", {}).items():
             for form, variant in variants.items():
-                found.update({f"{k}[{kind}.{form}]": v for k, v in units(key, variant).items()
-                              if k == key})
-        return found
+                collect(variant, f"{path_}/{kind}.{form}".lstrip("/"), out, where)
 
     for key, entry in catalog.get("strings", {}).items():
         if entry.get("shouldTranslate") is False or entry.get("extractionState") == "stale":
             continue
         localizations = entry.get("localizations", {})
-        if source not in localizations:
-            by_language.setdefault(source, {})[key] = key  # the key is the source text
+        if catalog_source not in localizations:
+            by_language.setdefault(catalog_source, {})[key] = {"": key}  # the key is the text
         for language, localization in localizations.items():
-            by_language.setdefault(language, {}).update(units(key, localization))
-    return source, by_language
-
-
-READERS = {"strings": read_strings, "android": read_android, "json": read_json}
+            where = f"[{name} {language}] {key!r}"
+            forms: dict[str, str] = {}
+            collect(localization, "", forms, where)
+            if forms:
+                by_language.setdefault(language, {})[key] = forms
+            for name, sub in localization.get("substitutions", {}).items():
+                sub_forms: dict[str, str] = {}
+                collect(sub, "", sub_forms, f"{where} substitution {name!r}")
+                if sub_forms:
+                    by_language.setdefault(language, {})[f"{key}{{{name}}}"] = sub_forms
+    return catalog_source, by_language
 
 
 # ---------- comparison ----------
 
-def plural_groups(entries: Entries) -> dict[str, set[str]]:
-    groups: dict[str, set[str]] = {}
-    for key in entries:
-        if key.endswith("]") and "[" in key:
-            stem, form = key[:-1].split("[", 1)
-            groups.setdefault(stem, set()).add(form.split(".")[-1])
+def split(forms: dict[str, str]) -> dict[str, dict[str, str]]:
+    """{variation path without the plural step: {plural category or "": text}}."""
+    groups: dict[str, dict[str, str]] = {}
+    for form, text in forms.items():
+        parts = form.split("/") if form else []
+        plural = next((p.split(".", 1)[1] for p in parts if p.startswith("plural.")), "")
+        rest = "/".join(p for p in parts if not p.startswith("plural."))
+        groups.setdefault(rest, {})[plural] = text
     return groups
 
 
-def compare(where: str, base: Entries, translated: Entries) -> list[str]:
-    problems: list[str] = []
-    base_groups, translated_groups = plural_groups(base), plural_groups(translated)
+def compare(where: str, language: str, base: Entries, translated: Entries, style: str) -> Problems:
+    problems: Problems = []
+    required = CLDR.get(language.split("-")[0].lower(), {"other"})
 
-    def is_plural(key: str) -> bool:
-        return key.endswith("]") and "[" in key
-
-    for key in sorted(k for k in base.keys() - translated.keys() if not is_plural(k)):
+    for key in sorted(base.keys() - translated.keys()):
         problems.append(f"{where} {key!r} has no translation")
-    for key in sorted(k for k in translated.keys() - base.keys() if not is_plural(k)):
+    for key in sorted(translated.keys() - base.keys()):
         problems.append(f"{where} {key!r} is not in the source — reworded on one side only?")
-    for stem in sorted(base_groups.keys() - translated_groups.keys()):
-        problems.append(f"{where} plural {stem!r} has no translation")
-    for stem in sorted(translated_groups.keys() - base_groups.keys()):
-        problems.append(f"{where} plural {stem!r} is not in the source")
-    for stem in sorted(base_groups.keys() & translated_groups.keys()):
-        if "other" not in translated_groups[stem]:
-            problems.append(f"{where} plural {stem!r} has no 'other' form")
 
-    # Placeholders: compare each translated text with the source text of the
-    # same key, or for a plural form with the source's 'other' form.
-    def source_text(key: str) -> str | None:
-        if key in base:
-            return base[key]
-        if is_plural(key):
-            stem = key[:-1].split("[", 1)[0]
-            others = [v for k, v in base.items() if k.startswith(stem + "[") and k.endswith("other]")]
-            return others[0] if others else None
-        return None
-
-    for key in sorted(translated):
-        text, source = translated[key], source_text(key)
-        if source is None:
-            continue
-        if not text.strip() and source.strip():
-            problems.append(f"{where} {key!r} is empty")
-            continue
-        if sorted(PRINTF.findall(text)) != sorted(PRINTF.findall(source)) and not is_plural(key):
-            problems.append(f"{where} {key!r} has specifiers {sorted(PRINTF.findall(text))}, "
-                            f"the source has {sorted(PRINTF.findall(source))}")
-        if is_plural(key):
-            # A plural form may drop the number ("one episode") but never invent one.
-            extra = set(PRINTF.findall(text)) - set(PRINTF.findall(source))
-            extra |= set(NAMED.findall(text)) - set(NAMED.findall(source))
-            if extra:
-                problems.append(f"{where} {key!r} has placeholders {sorted(extra)} the source lacks")
-        elif set(NAMED.findall(text)) != set(NAMED.findall(source)):
-            problems.append(f"{where} {key!r} has placeholders {sorted(set(NAMED.findall(text)))}, "
-                            f"the source has {sorted(set(NAMED.findall(source)))}")
+    for key in sorted(base.keys() & translated.keys()):
+        base_groups, groups = split(base[key]), split(translated[key])
+        for variant in sorted(groups.keys() - base_groups.keys()):
+            if variant:  # a translation may add device variants; must keep the others
+                base_groups[variant] = base_groups.get("", next(iter(base_groups.values())))
+        for variant in sorted(base_groups.keys() - groups.keys()):
+            if variant and not variant.endswith(".other"):
+                continue  # device variants beyond "other" are optional
+            problems.append(f"{where} {key!r} has no translation for {variant or 'the plain form'}")
+        for variant, forms in groups.items():
+            source_forms = base_groups.get(variant) or base_groups.get("") or next(iter(base_groups.values()))
+            label = f"{key!r}" + (f" [{variant}]" if variant else "")
+            source_text = source_forms.get("other", source_forms.get("", next(iter(source_forms.values()))))
+            if len(forms) > 1 or "" not in forms:  # a plural in the translation
+                missing = required - forms.keys()
+                if missing:
+                    problems.append(f"{where} {label} lacks plural forms {sorted(missing)} that {language} needs")
+            for form, text in forms.items():
+                own = source_forms.get(form, source_text)
+                if not text.strip() and own.strip():
+                    problems.append(f"{where} {label}{'[' + form + ']' if form else ''} is empty")
+                    continue
+                problems += placeholders(f"{where} {label}{'[' + form + ']' if form else ''}",
+                                         text, source_text, may_drop=form in MAY_DROP_NUMBER, style=style)
+                if style == "icu":
+                    for name, kind, keys in icu(text)[1]:
+                        if "other" not in keys:
+                            problems.append(f"{where} {label} ICU {kind} {name!r} has no 'other' branch")
+                        if kind == "plural":
+                            missing = required - {k for k in keys if not k.startswith("=")}
+                            if missing:
+                                problems.append(f"{where} {label} ICU plural {name!r} lacks {sorted(missing)} "
+                                                f"that {language} needs")
     return problems
 
 
+def placeholders(where: str, text: str, source: str, may_drop: bool, style: str) -> Problems:
+    problems: Problems = []
+    have, want = printf_args(text), printf_args(source)
+    have_n, want_n = named(text, style), named(source, style)
+    if may_drop:
+        extra = (have - want, have_n - want_n)
+        if extra[0] or extra[1]:
+            problems.append(f"{where} has placeholders {sorted(map(str, extra[0] | extra[1]))} the source lacks")
+        return problems
+    if have != want:
+        problems.append(f"{where} has specifiers {fmt(have)}, the source has {fmt(want)}")
+    if have_n != want_n:
+        problems.append(f"{where} has placeholders {sorted(have_n)}, the source has {sorted(want_n)}")
+    return problems
+
+
+def fmt(args: set[tuple[int, str]]) -> str:
+    return "[" + ", ".join(f"%{i}${t}" for i, t in sorted(args)) + "]"
+
+
 def matches(tag: str, declared: set[str]) -> bool:
-    """pt matches pt-BR and the other way round; Android writes pt-rBR."""
+    """pt matches pt-BR and the other way round."""
     tag = tag.lower()
     return any(d == tag or d.split("-")[0] == tag or tag.split("-")[0] == d for d in declared)
 
@@ -224,53 +366,66 @@ def matches(tag: str, declared: set[str]) -> bool:
 def declared_languages(kind: str, path: Path) -> set[str]:
     if kind == "android":
         ns = "{http://schemas.android.com/apk/res/android}name"
-        return {e.get(ns, "").lower().replace("-r", "-") for e in ET.parse(path).getroot()}
+        return {re.sub(r"-r([a-z]{2})$", r"-\1", e.get(ns, "").lower()) for e in ET.parse(path).getroot()}
     if kind == "ios":
         with path.open("rb") as handle:
             return {t.lower() for t in plistlib.load(handle).get("CFBundleLocalizations", [])}
-    raise ValueError(f"unknown declaration kind {kind!r} (use android or ios)")
+    if kind == "expo":
+        app = json.loads(path.read_text(encoding="utf-8"))
+        app = app.get("expo", app)
+        return {t.lower() for t in app.get("ios", {}).get("infoPlist", {}).get("CFBundleLocalizations", [])}
+    raise ConfigError(f"unknown declaration kind {kind!r} (use android, ios or expo)")
 
 
-def main() -> int:
-    config_path = Path(sys.argv[1] if len(sys.argv) > 1 else "l10n.json").resolve()
+def run(config_path: Path) -> tuple[Problems, list[str], str, list[str]]:
     root = config_path.parent
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ConfigError(f"no {config_path.name} at {config_path.parent}")
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"{config_path.name} is not valid JSON: {error}")
     source = config.get("source", "en")
     languages: list[str] = config.get("languages", [])
-    problems: list[str] = []
+    problems: Problems = []
     summary: list[str] = []
 
     for catalogue in config.get("catalogues", []):
-        name, fmt = catalogue["name"], catalogue["format"]
-        if fmt == "xcstrings":
-            path = root / catalogue["path"]
-            if not path.exists():
-                problems.append(f"[{name}] no String Catalog at {catalogue['path']}")
+        name, fmt_ = catalogue.get("name", "?"), catalogue.get("format")
+        style = catalogue.get("plurals", "icu") if fmt_ == "json" else "printf"
+        try:
+            if fmt_ == "xcstrings":
+                catalog_source, by_language = read_xcstrings(root / catalogue["path"], problems, source, name)
+                base = by_language.get(catalog_source, {})
+                pairs = [(lang, by_language.get(lang, {})) for lang in languages]
+            elif fmt_ in ("strings", "android", "json"):
+                reader = {"strings": read_strings, "android": read_android,
+                          "json": lambda p, pr: read_json(p, pr, catalogue.get("plurals", "icu"))}[fmt_]
+                base = reader(root / catalogue["base"], problems)
+                pairs = []
+                for lang in languages:
+                    relative = catalogue.get("translations", {}).get(lang)
+                    if relative is None:
+                        problems.append(f"[{name}] l10n.json names no {lang} file")
+                    elif not (root / relative).exists():
+                        problems.append(f"[{name} {lang}] no catalogue at {relative}")
+                    else:
+                        pairs.append((lang, reader(root / relative, problems)))
+            else:
+                problems.append(f"[{name}] unknown format {fmt_!r}")
                 continue
-            catalog_source, by_language = read_xcstrings(path)
-            base = by_language.get(catalog_source, {})
-            for language in languages:
-                problems += compare(f"[{name} {language}]", base, by_language.get(language, {}))
-        elif fmt in READERS:
-            base_path = root / catalogue["base"]
-            if not base_path.exists():
-                problems.append(f"[{name}] no source catalogue at {catalogue['base']}")
-                continue
-            base = READERS[fmt](base_path)
-            translations = catalogue.get("translations", {})
-            for language in languages:
-                if language not in translations:
-                    problems.append(f"[{name}] l10n.json names no {language} file")
-                    continue
-                path = root / translations[language]
-                if not path.exists():
-                    problems.append(f"[{name} {language}] no catalogue at {translations[language]}")
-                    continue
-                problems += compare(f"[{name} {language}]", base, READERS[fmt](path))
-        else:
-            problems.append(f"[{name}] unknown format {fmt!r}")
+        except KeyError as error:
+            problems.append(f"[{name}] l10n.json entry lacks {error}")
             continue
-        summary.append(f"{name}: {len(base)} entries")
+        except FileNotFoundError as error:
+            problems.append(f"[{name}] no catalogue at {Path(error.filename).relative_to(root)}")
+            continue
+        except (ET.ParseError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            problems.append(f"[{name}] cannot read a catalogue: {error}")
+            continue
+        for lang, translated in pairs:
+            problems += compare(f"[{name} {lang}]", lang, base, translated, style)
+        summary.append(f"{name}: {len(base)} keys")
 
     for kind, relative in config.get("declarations", {}).items():
         path = root / relative
@@ -285,7 +440,16 @@ def main() -> int:
         for tag in sorted(declared):
             if not any(matches(language, {tag}) for language in [source, *languages]):
                 problems.append(f"[{kind}] {relative} declares {tag!r}, which l10n.json does not ship")
+    return problems, summary, source, languages
 
+
+def main() -> int:
+    config_path = Path(sys.argv[1] if len(sys.argv) > 1 else "l10n.json").resolve()
+    try:
+        problems, summary, source, languages = run(config_path)
+    except ConfigError as error:
+        print(f"check-translations: {error}", file=sys.stderr)
+        return 2
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:

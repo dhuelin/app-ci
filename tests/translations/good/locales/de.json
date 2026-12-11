@@ -1,1 +1,8 @@
-{"home": {"title": "Start", "greeting": "Hallo {name}"}, "games": "{count, plural, one {# Spiel} other {# Spiele}}", "eps_one": "{{count}} Folge", "eps_other": "{{count}} Folgen"}
+{
+ "home": {
+  "title": "Start",
+  "greeting": "Hallo {name}"
+ },
+ "games": "{count, plural, one {# Spiel} other {# Spiele}}",
+ "who": "{gender, select, female {Sie} male {Er} other {Sie}} hat gewonnen"
+}

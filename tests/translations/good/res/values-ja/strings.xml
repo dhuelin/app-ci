@@ -1,0 +1,1 @@
+<resources xmlns:android="http://schemas.android.com/apk/res/android"><string name="hello">%sさん</string><string name="pct">%.1f %%</string><string-array name="tabs"><item>ホーム</item><item>検索</item></string-array><plurals name="eps"><item quantity="other">%d 話</item></plurals></resources>

@@ -1,7 +1,123 @@
-{"sourceLanguage": "en", "version": "1.0", "strings": {
- "Done": {"localizations": {"de": {"stringUnit": {"state": "translated", "value": "Fertig"}}}},
- "%lld episodes": {"localizations": {
-   "en": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "One episode"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld episodes"}}}}},
-   "de": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "Eine Folge"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld Folgen"}}}}}}},
- "debug-only": {"shouldTranslate": false}
-}}
+{
+ "sourceLanguage": "en",
+ "version": "1.0",
+ "strings": {
+  "Done": {
+   "localizations": {
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Fertig"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "OK"
+     }
+    },
+    "ja": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "完了"
+     }
+    }
+   }
+  },
+  "Hi %@": {
+   "localizations": {
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Hallo %1$@"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Salut %@"
+     }
+    },
+    "ja": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@さん"
+     }
+    }
+   }
+  },
+  "%lld episodes": {
+   "localizations": {
+    "en": {
+     "variations": {
+      "plural": {
+       "one": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "One episode"
+        }
+       },
+       "other": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "%lld episodes"
+        }
+       }
+      }
+     }
+    },
+    "de": {
+     "variations": {
+      "plural": {
+       "one": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "Eine Folge"
+        }
+       },
+       "other": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "%lld Folgen"
+        }
+       }
+      }
+     }
+    },
+    "fr": {
+     "variations": {
+      "plural": {
+       "one": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "Un épisode"
+        }
+       },
+       "many": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "%lld d'épisodes"
+        }
+       },
+       "other": {
+        "stringUnit": {
+         "state": "translated",
+         "value": "%lld épisodes"
+        }
+       }
+      }
+     }
+    },
+    "ja": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%lld 話"
+     }
+    }
+   }
+  },
+  "debug-only": {
+   "shouldTranslate": false
+  }
+ }
+}
