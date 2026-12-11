@@ -4,5 +4,6 @@
   "greeting": "{name}さん"
  },
  "games": "{count, plural, other {# ゲーム}}",
- "who": "{gender, select, other {勝者}}"
+ "who": "{gender, select, other {勝者}}",
+ "left": "{n, plural, other {残り#}}"
 }

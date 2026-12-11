@@ -44,6 +44,8 @@ CONFIG = {
          "translations": {l: f"res/values-{l}/strings.xml" for l in ["de", "fr", "ja"]}},
         {"name": "web", "format": "json", "base": "locales/en.json",
          "translations": {l: f"locales/{l}.json" for l in ["de", "fr", "ja"]}},
+        {"name": "strings", "format": "strings", "base": "en.lproj/Localizable.strings",
+         "translations": {l: f"{l}.lproj/Localizable.strings" for l in ["de", "fr", "ja"]}},
         {"name": "i18n", "format": "json", "plurals": "i18next", "base": "i18n/en.json",
          "translations": {l: f"i18n/{l}.json" for l in ["de", "fr", "ja"]}},
     ],
@@ -67,7 +69,7 @@ def xcstrings(de_done, fr_eps, ja_eps, extra=None):
 GOOD = {
     "l10n.json": CONFIG,
     "Localizable.xcstrings": xcstrings(("Fertig", "translated"),
-                                       plural(one="Un épisode", many="%lld d'épisodes", other="%lld épisodes"),
+                                       plural(one="%lld épisode", many="%lld d'épisodes", other="%lld épisodes"),
                                        unit("%lld 話")),  # plain string against a source plural
     "res/values/strings.xml": android('<string name="app_name" translatable="false">App</string>'
                                       '<string name="hello">Hello %s</string><string name="pct">%.1f %%</string>'
@@ -80,7 +82,7 @@ GOOD = {
                                          '<item quantity="other">%d Folgen</item></plurals>'),
     "res/values-fr/strings.xml": android('<string name="hello">Salut %s</string><string name="pct">%.1f %%</string>'
                                          '<string-array name="tabs"><item>Accueil</item><item>Recherche</item></string-array>'
-                                         '<plurals name="eps"><item quantity="one">Un épisode</item>'
+                                         '<plurals name="eps"><item quantity="one">%d épisode</item>'
                                          '<item quantity="many">%d d\'épisodes</item>'
                                          '<item quantity="other">%d épisodes</item></plurals>'),
     "res/values-ja/strings.xml": android('<string name="hello">%sさん</string><string name="pct">%.1f %%</string>'
@@ -89,16 +91,25 @@ GOOD = {
     "res/xml/locales_config.xml": locales("en", "de", "fr", "ja"),
     "locales/en.json": {"home": {"title": "Home", "greeting": "Hi {name}"},
                         "games": "{count, plural, one {# game} other {# games}}",
-                        "who": "{gender, select, female {She} male {He} other {They}} won"},
+                        "who": "{gender, select, female {She} male {He} other {They}} won",
+                        "left": "{n, plural, =0 {None left} one {One left} other {{n} left}}"},
     "locales/de.json": {"home": {"title": "Start", "greeting": "Hallo {name}"},
                         "games": "{count, plural, one {# Spiel} other {# Spiele}}",
-                        "who": "{gender, select, female {Sie} male {Er} other {Sie}} hat gewonnen"},
+                        "who": "{gender, select, female {Sie} male {Er} other {Sie}} hat gewonnen",
+                        "left": "{n, plural, =0 {Keiner übrig} =1 {Einer übrig} other {{n} übrig}}"},
     "locales/fr.json": {"home": {"title": "Accueil", "greeting": "Salut {name}"},
                         "games": "{count, plural, one {# partie} many {# de parties} other {# parties}}",
-                        "who": "{gender, select, female {Elle} male {Il} other {Iel}} a gagné"},
+                        "who": "{gender, select, female {Elle} male {Il} other {Iel}} a gagné",
+                        "left": "{n, plural, one {# restant} many {# de restants} other {# restants}}"},
     "locales/ja.json": {"home": {"title": "ホーム", "greeting": "{name}さん"},
                         "games": "{count, plural, other {# ゲーム}}",
-                        "who": "{gender, select, other {勝者}}"},
+                        "who": "{gender, select, other {勝者}}",
+                        "left": "{n, plural, other {残り#}}"},
+    "en.lproj/Localizable.strings": '/* Help link */\n"help" = "See https://x.dev/help";\n"sale" = "50% off";\n'
+                                    '"multi" = "Line one\nline two";\n// trailing comment\n',
+    "de.lproj/Localizable.strings": '"help" = "Siehe https://x.dev/help";\n"sale" = "50 % Rabatt";\n"multi" = "Zeile eins\nZeile zwei";\n',
+    "fr.lproj/Localizable.strings": '"help" = "Voir https://x.dev/help";\n"sale" = "50 % de réduction";\n"multi" = "Ligne un\nligne deux";\n',
+    "ja.lproj/Localizable.strings": '"help" = "https://x.dev/help を参照";\n"sale" = "50%オフ";\n"multi" = "一行目\n二行目";\n',
     "i18n/en.json": {"step_one": "Step one", "eps_one": "{{count}} episode", "eps_other": "{{count}} episodes"},
 }
 GOOD["i18n/de.json"] = {"step_one": "Schritt eins", "eps_one": "{{count}} Folge", "eps_other": "{{count}} Folgen"}
@@ -125,11 +136,14 @@ BAD.update({
                                          '<item quantity="other">%d épisodes</item></plurals>'),
     "res/xml/locales_config.xml": locales("en", "fr", "ja", "it"),
     "locales/de.json": {"home": {"greeting": "Hallo {nam}"}, "games": "", "extra": "x",
-                        "who": "{gender, select, female {Sie} male {Er}} hat gewonnen"},
+                        "who": "{gender, select, female {Sie} male {Er}} hat gewonnen",
+                        "left": "{n, plural, one {Einer übrig} other {Viele übrig}"},
     "locales/fr.json": {"home": {"title": "Accueil", "greeting": "Salut {name}"},
                         "games": "{count, plural, one {# partie} other {# parties}}",
                         "who": "{gender, select, female {Elle} male {Il} other {Iel}} a gagné"},
     "i18n/de.json": {"step": "Schritt eins", "eps_one": "{{count}} Folge"},
+    "i18n/fr.json": {"step": "Étape un", "eps": "{{count}} épisodes"},
+    "de.lproj/Localizable.strings": '"help" = "Siehe https://x.dev/help";\n"sale" = "50 % Rabatt";\n',
 })
 
 EXPECTED = [
@@ -151,6 +165,10 @@ EXPECTED = [
     "[i18n de] 'eps' lacks plural forms ['other'] that de needs",
     "does not declare 'de'",
     "declares 'it'",
+    "[strings de] 'multi' has no translation",
+    "[web de] 'left' ICU plural 'n' drops the number in ['other']",
+    "[web de] 'left' plural 'n' is never closed",
+    "[i18n fr] 'eps' lacks plural forms ['many', 'one'] that fr needs",
 ]
 
 if __name__ == "__main__":

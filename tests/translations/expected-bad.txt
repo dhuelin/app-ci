@@ -16,3 +16,7 @@
 [i18n de] 'eps' lacks plural forms ['other'] that de needs
 does not declare 'de'
 declares 'it'
+[strings de] 'multi' has no translation
+[web de] 'left' ICU plural 'n' drops the number in ['other']
+[web de] 'left' plural 'n' is never closed
+[i18n fr] 'eps' lacks plural forms ['many', 'one'] that fr needs

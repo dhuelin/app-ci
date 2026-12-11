@@ -1,0 +1,6 @@
+/* Help link */
+"help" = "See https://x.dev/help";
+"sale" = "50% off";
+"multi" = "Line one
+line two";
+// trailing comment

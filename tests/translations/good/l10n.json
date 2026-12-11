@@ -35,6 +35,16 @@
    }
   },
   {
+   "name": "strings",
+   "format": "strings",
+   "base": "en.lproj/Localizable.strings",
+   "translations": {
+    "de": "de.lproj/Localizable.strings",
+    "fr": "fr.lproj/Localizable.strings",
+    "ja": "ja.lproj/Localizable.strings"
+   }
+  },
+  {
    "name": "i18n",
    "format": "json",
    "plurals": "i18next",

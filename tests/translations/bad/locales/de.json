@@ -4,5 +4,6 @@
  },
  "games": "",
  "extra": "x",
- "who": "{gender, select, female {Sie} male {Er}} hat gewonnen"
+ "who": "{gender, select, female {Sie} male {Er}} hat gewonnen",
+ "left": "{n, plural, one {Einer übrig} other {Viele übrig}"
 }

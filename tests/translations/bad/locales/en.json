@@ -4,5 +4,6 @@
   "greeting": "Hi {name}"
  },
  "games": "{count, plural, one {# game} other {# games}}",
- "who": "{gender, select, female {She} male {He} other {They}} won"
+ "who": "{gender, select, female {She} male {He} other {They}} won",
+ "left": "{n, plural, =0 {None left} one {One left} other {{n} left}}"
 }
