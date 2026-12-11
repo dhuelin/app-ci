@@ -120,7 +120,11 @@ on:
         default: ''
       runs-on:
         type: string
-        default: macos-15
+        # Xcode 27 on macOS 27 (Apple Silicon): the current SDK, which App
+        # Store Connect requires from April 2027. Built with it, apps must use
+        # the UIScene life cycle and have a launch screen, or they do not
+        # launch.
+        default: xcode-27
       xcode-version:
         description: >-
           Major Xcode version to build with, e.g. '26'. Empty = newest stable.
@@ -217,14 +221,17 @@ jobs:
         env:
           XCODE_VERSION: ${{ inputs.xcode-version }}
         run: |
+          shopt -s nullglob
           xcode=$(for app in /Applications/Xcode_*.app; do echo "$app"; done | grep -v -i -E 'beta|rc' | grep -E "Xcode_${XCODE_VERSION}" | sort -V | tail -1 || true)
-          if [ -z "$xcode" ]; then
+          if [ -n "$xcode" ]; then
+            sudo xcode-select -s "$xcode"
+          elif [ -n "$XCODE_VERSION" ]; then
             installed=""
-            for app in /Applications/Xcode_*.app; do installed="$installed ${app#/Applications/}"; done
+            for app in /Applications/Xcode*.app; do installed="$installed ${app#/Applications/}"; done
             echo "::error::No stable Xcode ${XCODE_VERSION} on this runner. Installed:$installed"
             exit 1
           fi
-          sudo xcode-select -s "$xcode"
+          # An image with one Xcode may only have /Applications/Xcode.app.
           xcodebuild -version
 
       - name: Write the API key
