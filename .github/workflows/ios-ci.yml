@@ -92,9 +92,9 @@ on:
         default: xcode-27
       timeout-minutes:
         type: number
-        default: 40
+        default: 50
       test-timeout-minutes:
-        description: How long the tests may run once the app is built and the simulator is up
+        description: How long the tests may run once the app is built and the simulator is up. Raise timeout-minutes by as much, or the job ends first and keeps no log
         type: number
         default: 15
 
@@ -187,7 +187,7 @@ jobs:
           versions = {
               r["identifier"]: tuple(int(n) for n in r["version"].split("."))
               for r in known["runtimes"]
-              if r.get("isAvailable") and r["identifier"].rsplit(".", 1)[-1].count("-") <= 3
+              if r.get("isAvailable") and "iPhone" not in r["identifier"]
               and "iOS" in r["identifier"]
           }
           found = []
@@ -212,14 +212,16 @@ jobs:
 
       - name: Build the app and the tests
         if: inputs.action == 'test'
-        timeout-minutes: 25
+        timeout-minutes: 15
         env:
           PROJECT: ${{ inputs.project }}
           SCHEME: ${{ inputs.scheme }}
           UDID: ${{ steps.pick.outputs.first }}
+          # Each line as it comes, or the last ones are missing after a stop.
+          NSUnbufferedIO: 'YES'
         run: |
           set -o pipefail
-          # For a simulator by name, not "any": that compiles for Intel too.
+          # For one simulator, not "any": that compiles for Intel too.
           xcodebuild build-for-testing \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
@@ -233,7 +235,7 @@ jobs:
       - name: Start the simulator
         if: inputs.action == 'test'
         id: simulator
-        timeout-minutes: 15
+        timeout-minutes: 12
         env:
           FIRST: ${{ steps.pick.outputs.first }}
           SECOND: ${{ steps.pick.outputs.second }}
@@ -241,14 +243,13 @@ jobs:
           # Boots the simulator if needed; false when it is not up in time.
           ready() {
             xcrun simctl bootstatus "$1" -b &
-            local waiting=$! left=$2
+            local waiting=$! until=$((SECONDS + $2))
             while kill -0 "$waiting" 2>/dev/null; do
-              if [ "$left" -le 0 ]; then
+              if [ "$SECONDS" -ge "$until" ]; then
                 kill "$waiting" 2>/dev/null || true
                 return 1
               fi
               sleep 5
-              left=$((left - 5))
             done
             wait "$waiting"
           }
@@ -258,10 +259,10 @@ jobs:
               echo "::error::The simulator did not start."
               exit 1
             fi
-            echo "::warning::The first simulator did not start in time; trying another one."
+            echo "::warning::The first simulator did not start; trying another one."
             xcrun simctl shutdown "$FIRST" &
             udid=$SECOND
-            if ! ready "$SECOND" 360; then
+            if ! ready "$SECOND" 240; then
               echo "::error::No simulator started. That is the runner, not the app."
               exit 1
             fi
@@ -275,6 +276,7 @@ jobs:
           PROJECT: ${{ inputs.project }}
           SCHEME: ${{ inputs.scheme }}
           UDID: ${{ steps.simulator.outputs.udid }}
+          NSUnbufferedIO: 'YES'
         run: |
           set -o pipefail
           xcodebuild test-without-building \
@@ -298,7 +300,7 @@ jobs:
 
       - name: Keep the complete output
         if: failure() && inputs.action == 'test'
-        timeout-minutes: 5
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xcodebuild-output
@@ -308,6 +310,7 @@ jobs:
 
       - name: Build
         if: inputs.action == 'build'
+        timeout-minutes: 30
         env:
           PROJECT: ${{ inputs.project }}
           SCHEME: ${{ inputs.scheme }}
