@@ -29,8 +29,8 @@ happen in the next.
 - Releases are tags `vX.Y.Z` on `main`. `VERSION` at the root is the one
   place a release bumps; CI holds every platform's copy to it.
 - Branches are deleted on merge (repository setting).
-- A repository without `dev` (a website or Worker that deploys from `main`)
-  takes work branches straight into `main`. Its `CLAUDE.md` says so.
+- A repository without `dev` (some websites and Workers, app-ci) takes work
+  branches straight into `main`. Its `CLAUDE.md` or README says so.
 
 ## 3. Pull requests
 
@@ -40,8 +40,8 @@ happen in the next.
 - Every pull request gets a dedicated reviewer agent that checks code, UI and
   UX against the current state of the art, not just against "it works".
   When the reviewer accepts everything and CI is green, Claude may merge the
-  pull request into `dev` itself. **A merge that deploys or releases (into
-  `main`) waits for the owner's go.**
+  pull request into `dev` itself. **A merge into `main` waits for the
+  owner's go**, also where it does not deploy by itself.
 - In a public repository, issues, pull requests, commits and docs never
   describe a weakness that is still open. Say "details kept privately".
 - A pull request that changes the iOS app says how to preview it on the

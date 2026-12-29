@@ -26,18 +26,20 @@ public: no app's open weaknesses, account details or unreleased plans.
 - **Deleting an account must also revoke Sign in with Apple** (5.1.1(v)). The
   server needs a Sign in with Apple key and the authorization code from the
   sign-in, so build it with the sign-in: accounts made before have no token
-  to revoke.
+  until their next Apple sign-in. Delete those anyway and tell the person how
+  to remove the app in their Apple Account.
 - **An approved version is closed.** Raise the version on `dev` the same day,
   or every later upload is refused, and a nightly that finds nothing new
   still looks green.
-- **A new App Store language** needs its own privacy policy address.
+- **A new App Store language** needs the privacy policy address entered again
+  for that language; it can be the same address.
 - **Never submit a development build.** If an app's test builds use test ads
   or a test server, its docs say how to recognise them.
 
 ## Google Play
 
-- **Personal accounts need 12 testers, opted in for 14 days in a row, for
-  each app** before production
+- **Personal accounts created after 13 November 2023 need 12 testers, opted
+  in for 14 days in a row, for each app** before production
   ([Google](https://support.google.com/googleplay/android-developer/answer/14151465)).
   Start with 15 to 20, ask the same people for every app that needs them, and
   keep their feedback in a log: the form for production asks for it.
@@ -59,18 +61,17 @@ public: no app's open weaknesses, account details or unreleased plans.
   with the same number are both green and break `dev` together.
 - **An address that a released app calls stays up**, also after a move to a new
   domain. Installed versions keep calling it.
-- **Uptime checks run from `huelin-ops`, not from GitHub Actions.** Cloudflare
-  can answer GitHub's machines with 403 while the server is fine.
+- **Uptime checks run from `huelin-ops`, not from GitHub Actions.** GitHub's
+  machines can get a 403 (probably from Cloudflare) while the server is fine.
 - **Before a Worker gets a domain in another zone**, the deploy token needs
   "Workers Routes: Edit" on that zone, or the deploy fails.
 - **Browser tests block the production server.** A test once wrote into a live
   table.
 - **A backup counts once it lies outside the server and a restore has been
   tried.**
-- **Email goes through Resend.** The free plan covers
-  [3 domains, 100 mails a day and 3,000 a month](https://resend.com/pricing)
-  for the whole account, so apps that share it share the limit: give each
-  app a ceiling of its own.
+- **Apps that send email use Resend.** Its limits count for the whole account
+  ([pricing](https://resend.com/pricing)): check the plan before adding an
+  app, and give each app a ceiling of its own.
 
 ## Privacy and analytics
 
