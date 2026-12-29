@@ -2,9 +2,11 @@ name: iOS CI
 
 # Reusable. Builds and tests the iOS app on a macOS runner, compiling once:
 # `build-for-testing` builds the app and the tests, `test-without-building`
-# runs them. The simulator starts beside the build and has a time limit of
-# its own, as a first start takes minutes and now and then never ends. The
-# complete xcodebuild output of a failed run is kept as an artifact.
+# runs them. The simulator starts only once the build is done, and has a time
+# limit of its own: on some runner images a simulator that has just started
+# takes the whole machine (actions/runner-images#15553), and a build beside it
+# hardly moves. The complete xcodebuild output of a failed run is kept as an
+# artifact.
 #
 # Skips draft pull requests: open a PR as a draft, push the review fixes,
 # then mark it "Ready for review", which starts this build. macOS minutes
@@ -172,20 +174,29 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
-      # Two, so that there is another one if the first does not start.
+      # The newest iOS first, and one with another version if that one does
+      # not start.
       - name: Pick a simulator
         if: inputs.action == 'test'
         id: pick
         run: |
-          udids=$(xcrun simctl list devices available --json | python3 -c '
+          udids=$(xcrun simctl list --json devices runtimes available | python3 -c '
           import json, sys
-          found = [
-              device["udid"]
-              for runtime, entries in json.load(sys.stdin)["devices"].items()
-              if "iOS" in runtime
-              for device in entries
-              if device.get("isAvailable") and "iPhone" in device["name"]
-          ]
+          known = json.load(sys.stdin)
+          # Not the runtimes made for a single new model.
+          versions = {
+              r["identifier"]: tuple(int(n) for n in r["version"].split("."))
+              for r in known["runtimes"]
+              if r.get("isAvailable") and r["identifier"].rsplit(".", 1)[-1].count("-") <= 3
+              and "iOS" in r["identifier"]
+          }
+          found = []
+          for runtime in sorted(versions, key=versions.get, reverse=True):
+              phones = [
+                  d["udid"] for d in known["devices"].get(runtime, [])
+                  if d.get("isAvailable") and "iPhone" in d["name"]
+              ]
+              found += phones[:1]
           print(*found[:2])
           ')
           if [ -z "$udids" ]; then
@@ -198,11 +209,10 @@ jobs:
             echo "first=$first"
             echo "second=$second"
           } >> "$GITHUB_OUTPUT"
-          # Beside the build, which takes about as long.
-          nohup xcrun simctl boot "$first" > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
 
       - name: Build the app and the tests
         if: inputs.action == 'test'
+        timeout-minutes: 25
         env:
           PROJECT: ${{ inputs.project }}
           SCHEME: ${{ inputs.scheme }}
@@ -220,7 +230,7 @@ jobs:
       # A first start takes minutes, and some never end. Without a limit
       # `xcodebuild` waits for it until the job is stopped, and the log is lost
       # with it.
-      - name: Wait for the simulator
+      - name: Start the simulator
         if: inputs.action == 'test'
         id: simulator
         timeout-minutes: 15
@@ -242,7 +252,6 @@ jobs:
             done
             wait "$waiting"
           }
-          cat "$RUNNER_TEMP/simulator-boot.log" || true
           udid=$FIRST
           if ! ready "$FIRST" 420; then
             if [ -z "$SECOND" ]; then
@@ -272,6 +281,7 @@ jobs:
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -destination "id=$UDID" \
+            -destination-timeout 180 \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee "$RUNNER_TEMP/xcodebuild-test.log" | xcbeautify
 

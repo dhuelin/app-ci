@@ -42,8 +42,8 @@ workflow takes:
 - `env-secret-1` to `env-secret-4`: names of secrets set as environment
   variables in `prepare` and `checks`. Only those secrets reach the scripts.
 
-`ios-ci` starts the simulator beside the build and gives up on one that does
-not come up in seven minutes (it then tries another). Tests that run longer than
+`ios-ci` starts the simulator once the build is done and gives up on one that
+does not come up in seven minutes (it then tries another). Tests that run longer than
 `test-timeout-minutes` (15) are stopped. After a failure the complete
 `xcodebuild` output is in the run's `xcodebuild-output` artifact.
 
