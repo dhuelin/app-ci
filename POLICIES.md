@@ -6,6 +6,8 @@ here. An app may add rules of its own in its `CLAUDE.md`; where it differs
 from this file, the app wins for that app only.
 
 Change a policy here, in a pull request, so every app gets it at once.
+[LESSONS.md](LESSONS.md) collects what already went wrong in one app and can
+happen in the next.
 
 ## 1. Issue first
 
@@ -27,6 +29,8 @@ Change a policy here, in a pull request, so every app gets it at once.
 - Releases are tags `vX.Y.Z` on `main`. `VERSION` at the root is the one
   place a release bumps; CI holds every platform's copy to it.
 - Branches are deleted on merge (repository setting).
+- A repository without `dev` (a website or Worker that deploys from `main`)
+  takes work branches straight into `main`. Its `CLAUDE.md` says so.
 
 ## 3. Pull requests
 
@@ -36,7 +40,10 @@ Change a policy here, in a pull request, so every app gets it at once.
 - Every pull request gets a dedicated reviewer agent that checks code, UI and
   UX against the current state of the art, not just against "it works".
   When the reviewer accepts everything and CI is green, Claude may merge the
-  pull request itself.
+  pull request into `dev` itself. **A merge that deploys or releases (into
+  `main`) waits for the owner's go.**
+- In a public repository, issues, pull requests, commits and docs never
+  describe a weakness that is still open. Say "details kept privately".
 - A pull request that changes the iOS app says how to preview it on the
   Mac: `tools/preview-ios.sh <PR number>` (Android: `tools/preview-android.sh`).
 - Keep pull requests to one issue's worth of change.
@@ -67,6 +74,7 @@ Change a policy here, in a pull request, so every app gets it at once.
 - Submitting for store review is always a manual step the owner confirms.
 - After each App Store release, bump `VERSION` on `dev`, or TestFlight
   refuses uploads (the version's train is closed).
+- Before a submission, read the store part of [LESSONS.md](LESSONS.md).
 - When a feature changes what data the app collects or how users interact
   (accounts, social features, ads, analytics), update Play Data safety and
   content rating and App Store privacy and age rating before it ships.
@@ -170,7 +178,10 @@ half-translated app is worse than English.
 - Every backend has uptime monitoring that alerts the owner (a down backend
   once went unnoticed for six days).
 - Hosting accounts have a payment method on file: free trials stop machines.
-- Public pages (privacy, guidelines, support) live on `<app>.huelin.dev`,
-  served by a Cloudflare Worker and monitored by `dhuelin/huelin-ops`.
+- Public pages (privacy, guidelines, support) live on moonwiselabs.com
+  (`moonwiselabs.com/<app>` or `<app>.moonwiselabs.com`) or the app's own
+  domain, never new on huelin.dev, and are monitored by `dhuelin/huelin-ops`.
+  Old huelin.dev addresses keep working or redirect: released apps and store
+  pages use them.
 - Write down every manual step (console settings, secrets, keys) in the
   app's `docs/DEPLOYMENT.md` the moment it is done.

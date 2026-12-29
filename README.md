@@ -4,6 +4,8 @@ Shared CI and policies for dhuelin's apps.
 
 - **[POLICIES.md](POLICIES.md)**: how every app is built, reviewed, released
   and run. Each app's `CLAUDE.md` points here.
+- **[LESSONS.md](LESSONS.md)**: what already went wrong in one app (store
+  rejections, servers, sign-in), so the next one avoids it.
 - **Reusable workflows** in `.github/workflows/`. Apps call them from thin
   workflow files that keep their own triggers, path filters and concurrency.
 - New apps start from [dhuelin/app-template](https://github.com/dhuelin/app-template),
