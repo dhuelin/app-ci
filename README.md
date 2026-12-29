@@ -24,6 +24,7 @@ their own with `secrets: inherit`.
 | `android-ci.yml` | Fast checks, Gradle assemble + unit tests | Linux |
 | `android-release.yml` | Signed .aab, GitHub release asset, Play upload on tags | Linux |
 | `translations.yml` | Every translation complete, placeholders and plurals intact, languages declared to the OS (`tools/check-translations.py`, the app's `l10n.json`) | Linux |
+| `migrations.yml` | Database migrations (Flyway or Cloudflare D1): one number each, new ones above the base's, none on the base changed (`tools/check-migrations.py`) | Linux |
 
 iOS builds run on GitHub's `xcode-27` image by default (`runs-on` input to
 override). Built with the iOS 27 SDK an app must use the UIScene life cycle
