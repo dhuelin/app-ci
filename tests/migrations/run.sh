@@ -54,6 +54,11 @@ rm flyway/v5_z.sql; mkdir flyway/sub; echo s > flyway/sub/V9__s.sql
 fails 'V9__s.sql: move it up' flyway
 rm -r flyway/sub
 
+for odd in 0099_x.sql V99__x.SQL V99__x; do
+  echo o > "flyway/$odd"; fails "$odd" flyway; rm "flyway/$odd"
+done
+echo o > d1/V99__x.sql; fails 'the odd ones are: V99__x.sql' d1; rm d1/V99__x.sql
+
 # Umlauts, and a branch whose file reached dev by a squash merge.
 echo g > flyway/V4__größe.sql; commit umlaut
 git checkout -q dev; git merge -q --squash edits; commit squashed

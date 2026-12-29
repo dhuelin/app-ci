@@ -13,8 +13,9 @@ FOLDER is relative to the current directory, inside a git repository. Names:
   Flyway  V12__add_table.sql (R__name.sql, repeatable, has no number)
   D1      0012_add_table.sql
 
-Fails when two files share a number, a .sql file fits neither shape, or one
-lies in a subfolder.
+Fails when two files share a number, a file fits neither shape, the folder
+mixes both (the tool in use would skip or misread the others in silence), or
+a .sql file lies in a subfolder.
 
 With --base also fails when this branch
   - adds a migration whose number is not above every number on the base, or
@@ -69,12 +70,19 @@ def main():
 
     problems = []
     by_version = defaultdict(list)
-    for path in sorted(args.folder.glob("*.sql")):
+    for path in sorted(args.folder.iterdir()):
+        if path.name.startswith(".") or path.is_dir():
+            continue
         v = version(path.name)
         if v is not None:
             by_version[v].append(path.name)
         elif not REPEATABLE.match(path.name):
             problems.append(f"{path.name}: neither V<number>__<name>.sql (Flyway) nor <number>_<name>.sql (D1)")
+    flyway = [p.name for p in sorted(args.folder.glob("*.sql")) if FLYWAY.match(p.name) or REPEATABLE.match(p.name)]
+    d1 = [p.name for p in sorted(args.folder.glob("*.sql")) if D1.match(p.name)]
+    if flyway and d1:
+        odd = min(d1, flyway, key=len)
+        problems.append(f"Flyway and D1 names in one folder, the odd ones are: {', '.join(odd)}")
     if not by_version:
         problems.append(f"no numbered migration in {args.folder}: is the folder right?")
     for path in sorted(args.folder.glob("*/**/*.sql")):
