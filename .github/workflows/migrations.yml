@@ -1,0 +1,60 @@
+name: Migrations
+
+# Reusable. Holds numbered database migrations (Flyway or Cloudflare D1) to
+# one number each, and a pull request to numbers above its base's, with
+# tools/check-migrations.py from this repository. Linux, seconds.
+#
+# Caller (.github/workflows/migrations.yml):
+#
+#   on:
+#     pull_request:
+#       paths: ['backend/src/main/resources/db/migration/**', '.github/workflows/migrations.yml']
+#   permissions:
+#     contents: read
+#   jobs:
+#     migrations:
+#       uses: dhuelin/app-ci/.github/workflows/migrations.yml@v1
+#       with:
+#         folder: backend/src/main/resources/db/migration
+#
+# On push or workflow_dispatch there is no base: only names and double numbers
+# are checked. In a pull request it sees the base as it was when the run started. Right before merging a pull
+# request with a migration, merge the base in again and let this run once more.
+# Path-filtered, so do not make it a required status check. If you pin this
+# call by SHA, pass the same SHA as app-ci-ref.
+on:
+  workflow_call:
+    inputs:
+      folder:
+        description: The migration folder, relative to the repository root
+        type: string
+        required: true
+      app-ci-ref:
+        description: Ref of dhuelin/app-ci to take the checker from (keep in step with the @ref of this call)
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dhuelin/app-ci
+          ref: ${{ inputs.app-ci-ref }}
+          path: .app-ci
+          persist-credentials: false
+      - name: Check migrations
+        env:
+          FOLDER: ${{ inputs.folder }}
+          BASE: ${{ github.base_ref }}
+        run: python3 .app-ci/tools/check-migrations.py "$FOLDER" ${BASE:+--base "origin/$BASE"}
