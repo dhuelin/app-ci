@@ -17,7 +17,8 @@ name: Migrations
 #       with:
 #         folder: backend/src/main/resources/db/migration
 #
-# It sees the base as it was when the run started. Right before merging a pull
+# On push or workflow_dispatch there is no base: only names and double numbers
+# are checked. In a pull request it sees the base as it was when the run started. Right before merging a pull
 # request with a migration, merge the base in again and let this run once more.
 # Path-filtered, so do not make it a required status check. If you pin this
 # call by SHA, pass the same SHA as app-ci-ref.
