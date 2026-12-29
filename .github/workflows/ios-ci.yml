@@ -1,8 +1,10 @@
 name: iOS CI
 
-# Reusable. Builds and tests the iOS app on a macOS runner, compiling once
-# (`xcodebuild test` builds the app and the tests; a separate build step
-# doubled the run time).
+# Reusable. Builds and tests the iOS app on a macOS runner, compiling once:
+# `build-for-testing` builds the app and the tests, `test-without-building`
+# runs them. The simulator starts beside the build and has a time limit of
+# its own, as a first start takes minutes and now and then never ends. The
+# complete xcodebuild output of a failed run is kept as an artifact.
 #
 # Skips draft pull requests: open a PR as a draft, push the review fixes,
 # then mark it "Ready for review", which starts this build. macOS minutes
@@ -89,6 +91,10 @@ on:
       timeout-minutes:
         type: number
         default: 40
+      test-timeout-minutes:
+        description: How long the tests may run once the app is built and the simulator is up
+        type: number
+        default: 15
 
 permissions:
   contents: read
@@ -166,41 +172,129 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      # Two, so that there is another one if the first does not start.
       - name: Pick a simulator
         if: inputs.action == 'test'
-        id: simulator
+        id: pick
         run: |
-          udid=$(xcrun simctl list devices available --json | python3 -c '
+          udids=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
-          for runtime, entries in json.load(sys.stdin)["devices"].items():
-              if "iOS" not in runtime:
-                  continue
-              for device in entries:
-                  if device.get("isAvailable") and "iPhone" in device["name"]:
-                      print(device["udid"])
-                      raise SystemExit
+          found = [
+              device["udid"]
+              for runtime, entries in json.load(sys.stdin)["devices"].items()
+              if "iOS" in runtime
+              for device in entries
+              if device.get("isAvailable") and "iPhone" in device["name"]
+          ]
+          print(*found[:2])
           ')
-          if [ -z "$udid" ]; then
+          if [ -z "$udids" ]; then
             echo "::error::No iOS simulator is available on this runner; tests cannot run."
             exit 1
           fi
-          echo "Using simulator $udid"
+          read -r first second <<< "$udids"
+          echo "Using simulator $first, or else ${second:-none}"
+          {
+            echo "first=$first"
+            echo "second=$second"
+          } >> "$GITHUB_OUTPUT"
+          # Beside the build, which takes about as long.
+          nohup xcrun simctl boot "$first" > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
+
+      - name: Build the app and the tests
+        if: inputs.action == 'test'
+        env:
+          PROJECT: ${{ inputs.project }}
+          SCHEME: ${{ inputs.scheme }}
+          UDID: ${{ steps.pick.outputs.first }}
+        run: |
+          set -o pipefail
+          # For a simulator by name, not "any": that compiles for Intel too.
+          xcodebuild build-for-testing \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild-build.log" | xcbeautify
+
+      # A first start takes minutes, and some never end. Without a limit
+      # `xcodebuild` waits for it until the job is stopped, and the log is lost
+      # with it.
+      - name: Wait for the simulator
+        if: inputs.action == 'test'
+        id: simulator
+        timeout-minutes: 15
+        env:
+          FIRST: ${{ steps.pick.outputs.first }}
+          SECOND: ${{ steps.pick.outputs.second }}
+        run: |
+          # Boots the simulator if needed; false when it is not up in time.
+          ready() {
+            xcrun simctl bootstatus "$1" -b &
+            local waiting=$! left=$2
+            while kill -0 "$waiting" 2>/dev/null; do
+              if [ "$left" -le 0 ]; then
+                kill "$waiting" 2>/dev/null || true
+                return 1
+              fi
+              sleep 5
+              left=$((left - 5))
+            done
+            wait "$waiting"
+          }
+          cat "$RUNNER_TEMP/simulator-boot.log" || true
+          udid=$FIRST
+          if ! ready "$FIRST" 420; then
+            if [ -z "$SECOND" ]; then
+              echo "::error::The simulator did not start."
+              exit 1
+            fi
+            echo "::warning::The first simulator did not start in time; trying another one."
+            xcrun simctl shutdown "$FIRST" &
+            udid=$SECOND
+            if ! ready "$SECOND" 360; then
+              echo "::error::No simulator started. That is the runner, not the app."
+              exit 1
+            fi
+          fi
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Test
         if: inputs.action == 'test'
+        timeout-minutes: ${{ inputs.test-timeout-minutes }}
         env:
           PROJECT: ${{ inputs.project }}
           SCHEME: ${{ inputs.scheme }}
           UDID: ${{ steps.simulator.outputs.udid }}
         run: |
           set -o pipefail
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO \
-            | xcbeautify
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild-test.log" | xcbeautify
+
+      # Swift Testing says when a test starts, which xcbeautify leaves out: a
+      # test that never ends is the one that started and did not finish.
+      - name: What the machine was doing
+        if: failure() && inputs.action == 'test'
+        timeout-minutes: 2
+        run: |
+          uptime
+          ps -Ao pcpu,rss,etime,comm -r | head -15
+          sysctl vm.swapusage
+          tail -40 "$RUNNER_TEMP/xcodebuild-test.log" 2>/dev/null || true
+
+      - name: Keep the complete output
+        if: failure() && inputs.action == 'test'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xcodebuild-output
+          path: ${{ runner.temp }}/xcodebuild-*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Build
         if: inputs.action == 'build'
