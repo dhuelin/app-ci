@@ -53,6 +53,12 @@ apps such as Expo (run `expo prebuild` and `pod install` in `prepare`).
 stable one. `node-cache-dependency-path` points the npm cache at a lock file that is not
 at the root (e.g. `mobile/package-lock.json`).
 
+## Running workflows on the Mac
+
+`tools/ci-local` reads an app's workflow files and runs the same pipeline on
+the Mac: pull request checks any time, deploys and releases after a
+confirmation. See [docs/ci-local.md](docs/ci-local.md).
+
 ## Versions
 
 Apps call `@v1`. `v1` is a branch (it can move forward without tag
