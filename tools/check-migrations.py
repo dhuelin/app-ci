@@ -13,16 +13,17 @@ FOLDER is relative to the current directory, inside a git repository. Names:
   Flyway  V12__add_table.sql (R__name.sql, repeatable, has no number)
   D1      0012_add_table.sql
 
-Fails when two files share a number, a .sql file fits neither shape, or one
-lies in a subfolder.
+Fails when two files share a number, a file meant as a migration fits neither
+shape, the folder mixes both (the tool in use would skip or misread the others
+in silence), or one lies in a subfolder.
 
 With --base also fails when this branch
   - adds a migration whose number is not above every number on the base, or
   - changes, renames or deletes one that is on the base. It may have run
     already: Flyway stops at the changed checksum, D1 runs a renamed file twice
     and an edited one never again.
-Two files that share a number on the base already are only reported: a D1
-migration that has run must keep its name.
+Double numbers and mixed names that are on the base already are only reported:
+a D1 migration that has run must keep its name.
 Run it right before merging, against a freshly fetched base: a check from when
 the pull request was opened knows nothing of what merged since.
 """
@@ -35,6 +36,9 @@ from pathlib import Path
 
 FLYWAY = re.compile(r"^V(\d+(?:[._]\d+)*)__.+\.sql$")
 REPEATABLE = re.compile(r"^R__.+\.sql$")
+# Meant as a migration, whether or not it is named right. V1__a.sql.conf is
+# Flyway's own settings file for one script.
+CANDIDATE = re.compile(r"^(V?\d|R__).*(?<!\.sql\.conf)$|\.sql$", re.IGNORECASE)
 D1 = re.compile(r"^(\d+)_.+\.sql$")
 
 
@@ -69,7 +73,9 @@ def main():
 
     problems = []
     by_version = defaultdict(list)
-    for path in sorted(args.folder.glob("*.sql")):
+    for path in sorted(args.folder.iterdir()):
+        if path.is_dir() or not CANDIDATE.search(path.name):
+            continue
         v = version(path.name)
         if v is not None:
             by_version[v].append(path.name)
@@ -77,7 +83,7 @@ def main():
             problems.append(f"{path.name}: neither V<number>__<name>.sql (Flyway) nor <number>_<name>.sql (D1)")
     if not by_version:
         problems.append(f"no numbered migration in {args.folder}: is the folder right?")
-    for path in sorted(args.folder.glob("*/**/*.sql")):
+    for path in sorted(p for p in args.folder.glob("*/**/*") if p.is_file() and CANDIDATE.search(p.name)):
         problems.append(f"{path.relative_to(args.folder)}: move it up, subfolders are not checked")
 
     on_base = set()
@@ -88,6 +94,16 @@ def main():
         if not on_base:
             print(f"Note: {args.base} has nothing in {args.folder}. If the folder moved, check by hand "
                   "that no old migration changed.")
+
+    flyway = [p.name for p in sorted(args.folder.glob("*.sql")) if FLYWAY.match(p.name) or REPEATABLE.match(p.name)]
+    d1 = [p.name for p in sorted(args.folder.glob("*.sql")) if D1.match(p.name)]
+    if flyway and d1:
+        odd = min(d1, flyway, key=len)
+        text = f"Flyway and D1 names in one folder, the odd ones are: {', '.join(odd)}"
+        if on_base.issuperset(odd):  # renaming one that ran would do harm
+            print(f"Note: {text}. {args.base} has them already: check by hand whether they ran.")
+        else:
+            problems.append(text)
 
     for v, names in sorted(by_version.items()):
         if len(names) > 1 and on_base.issuperset(names):
