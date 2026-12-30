@@ -32,10 +32,11 @@ ci-local live release.yml --ref v1.2.0
 - `check` tests a separate copy, never the working folder. With `--pr` it
   merges the pull request into its base first, as GitHub does.
 - `live` takes the branch or tag from GitHub, never unpushed work, and starts
-  only after typing the repository and ref.
+  only after typing the repository, workflow and ref.
 - The result is `passed` only if every job that should run did run and passed.
   `INCOMPLETE` means a job was skipped because it needs another machine.
 - `--report` adds a check called `local/<workflow>` to the commit.
+- Ctrl-C lets the clean-up steps run first. Only one run at a time.
 - Logs, built files and downloads are in `~/.ci-local`.
 
 ## Secrets
@@ -46,18 +47,22 @@ the Mac, per repository:
 ```sh
 ci-local secret set CLOUDFLARE_API_TOKEN
 ci-local secret set ASC_KEY_P8 --file ~/Downloads/AuthKey_XXXX.p8
+pbpaste | ci-local secret set IOS_DEV_CERT_P12     # long values: pipe or --file
 ci-local secret list
 ```
 
 They are encrypted under `~/.ci-local/secrets`; the key is in the macOS
 keychain. As on GitHub, a workflow gets only the secrets it names, and the
-values are masked in the log. Checks get them too, so pull requests from other
+values are masked in the log. Variables (`vars`) are read from GitHub. Checks get them too, so pull requests from other
 repositories are refused.
 
 ## What differs from GitHub
 
 - **Linux jobs run on macOS.** Tools can behave differently; a check that must
   be exact about Linux belongs on GitHub.
+- **No service containers** (a database next to the job), and a job with its own
+  `container:` needs Docker. `ci-local` says so when a workflow uses them.
+- **Approvals of GitHub environments are not asked.**
 - **Path and branch filters are not applied.** `check` runs every workflow that
   has a `pull_request` trigger; choose with `--workflow`.
 - **Nothing starts by itself**: no schedules, no run on push.

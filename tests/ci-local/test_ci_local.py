@@ -6,6 +6,7 @@ installed, it also runs a small workflow through act itself.
 import contextlib
 import io
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -55,16 +56,21 @@ if [ "$1" = -i ]; then sed 's/.* -w //' > "$f"; else cat "$f" 2>/dev/null; fi
 
 
 class Base(unittest.TestCase):
+    def use(self, context):  # enterContext needs Python 3.11; macOS has 3.9
+        value = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return value
+
     def setUp(self):
-        self.t = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.t = Path(self.use(tempfile.TemporaryDirectory()))
         self.bin = self.t / "bin"
         self.bin.mkdir()
         self.stand_ins()
-        self.enterContext(mock.patch.dict(os.environ, {
+        self.use(mock.patch.dict(os.environ, {
             "PATH": f"{self.bin}:{os.environ['PATH']}", "CI_TEST": str(self.t), "LEAK": "x",
             "GIT_CONFIG_GLOBAL": str(self.t / "gitconfig")}))
-        self.enterContext(mock.patch.object(ci, "HOME", self.t / "home"))
-        self.enterContext(mock.patch.object(ci, "KEEP_ENV", ci.KEEP_ENV | {"CI_TEST"}))
+        self.use(mock.patch.object(ci, "HOME", self.t / "home"))
+        self.use(mock.patch.object(ci, "KEEP_ENV", ci.KEEP_ENV | {"CI_TEST"}))
         (self.t / "gitconfig").write_text(
             "[user]\nname=t\nemail=t@localhost\n[init]\ndefaultBranch=main\n[advice]\ndetachedHead=false\n")
         self.output("[CI/test] 🏁  Job succeeded\n")
@@ -123,7 +129,7 @@ class Base(unittest.TestCase):
             self.assertEqual(self.tool("secret", "set", name, "--file", str(f))[0], 0)
 
     def on_mac(self):
-        self.enterContext(mock.patch.object(ci.platform, "system", return_value="Darwin"))
+        self.use(mock.patch.object(ci.platform, "system", return_value="Darwin"))
 
 
 class Check(Base):
@@ -142,6 +148,7 @@ class Check(Base):
     def test_never_a_false_green(self):
         for text, code in (
             ("[CI/test] 🏁  Job succeeded\n[CI/ios] 🚧  Skipping unsupported platform -- x\n", 0),
+            ("[CI/test] 🏁  Job succeeded\n[CI/Build [mac]] 🚧  Skipping unsupported platform -- x\n", 0),
             ("[CI/test] 🏁  Job succeeded\n[CI/b] 🏁  Job failed\n", 0),
             ("[CI/test] 🏁  Job succeeded\n", 1),
             ("Could not find any stages to run\n", 0),
@@ -149,6 +156,19 @@ class Check(Base):
         ):
             self.output(text, code)
             self.assertEqual(self.tool("check")[0], 1, text)
+
+    def test_only_pull_request_workflows(self):
+        self.write(".github/workflows/ship.yml", "on: workflow_dispatch\njobs:\n  ship:\n    runs-on: ubuntu-latest\n")
+        self.commit("ship")
+        self.assertIn("not a pull request check", self.tool("check", "--workflow", "ship.yml", "--job", "ship")[0])
+        self.assertFalse((self.t / "args").exists())
+
+    def test_a_failed_report_keeps_the_result(self):
+        self.script("gh", "#!/bin/sh\n[ $1 = auth ] && echo token || exit 1\n")
+        code, out = self.tool("check", "--report")
+        self.assertEqual(code, 0)
+        self.assertIn("Warning", out)
+        self.assertIn("deploy.yml: passed", out)
 
     def pr(self, full="acme/app", state="open"):
         import json
@@ -180,7 +200,7 @@ class Check(Base):
 
 class Live(Base):
     def test_needs_the_exact_confirmation(self):
-        for a in ([], ["--confirm", "yes"], ["--confirm", "app v1"]):
+        for a in ([], ["--confirm", "yes"], ["--confirm", "app deploy.yml v1"]):
             self.assertIn("Not started", self.tool("live", "deploy.yml", "--ref", "main", *a)[0])
         self.assertFalse((self.t / "args").exists())
 
@@ -188,26 +208,61 @@ class Live(Base):
         pushed = self.git("rev-parse", "HEAD")
         self.write("file.txt", "local only\n")
         self.commit("not pushed")
-        code, out = self.tool("live", "deploy.yml", "--ref", "main", "--confirm", "app main")
+        code, out = self.tool("live", "deploy.yml", "--ref", "main", "--confirm", "app deploy.yml main")
         self.assertEqual(code, 0, out)
         self.assertEqual((self.t / "head").read_text().strip(), pushed)
 
     def test_local_tag_is_refused(self):
         self.git("tag", "v1")
-        self.assertIn("no branch or tag", self.tool("live", "deploy.yml", "--ref", "v1", "--confirm", "app v1")[0])
+        self.assertIn("no branch or tag", self.tool("live", "deploy.yml", "--ref", "v1", "--confirm", "app deploy.yml v1")[0])
 
     def test_what_only_github_can_do_is_refused(self):
         self.write(".github/workflows/a.yml", "on:\n  push:\npermissions:\n  id-token: write\n")
         self.write(".github/workflows/b.yml", "on: push\njobs:\n  a:\n    env:\n      N: ${{ github.run_number }}\n")
         self.commit("more")
         self.git("push", "-q", "origin", "main")
-        self.assertIn("identity", self.tool("live", "a.yml", "--ref", "main", "--confirm", "app main")[0])
-        self.assertIn("--run-number", self.tool("live", "b.yml", "--ref", "main", "--confirm", "app main")[0])
-        self.assertEqual(self.tool("live", "b.yml", "--ref", "main", "--confirm", "app main", "--run-number", "9")[0], 0)
+        self.assertIn("identity", self.tool("live", "a.yml", "--ref", "main", "--confirm", "app a.yml main")[0])
+        self.assertIn("--run-number", self.tool("live", "b.yml", "--ref", "main", "--confirm", "app b.yml main")[0])
+        self.assertEqual(self.tool("live", "b.yml", "--ref", "main", "--confirm", "app b.yml main", "--run-number", "9")[0], 0)
         self.assertIn("GITHUB_RUN_NUMBER=9", (self.t / "args").read_text())
 
 
+    def test_variables(self):
+        self.write(".github/workflows/v.yml", "on: push\njobs:\n  a:\n    environment: store\n    env:\n      N: ${{ vars.N }}\n")
+        self.commit("vars")
+        self.git("push", "-q", "origin", "main")
+        self.script("gh", """#!/bin/sh
+case "$2" in
+  */environments/store/variables*) echo '{"variables":[{"name":"N","value":"draft"}]}';;
+  */environments*) echo '{"environments":[{"name":"store"},{"name":"other"}]}';;
+  */actions/variables*) echo '{"variables":[{"name":"N","value":"x"},{"name":"M","value":"y"}]}';;
+  *) echo token;;
+esac
+""")
+        self.script("act", FAKE_ACT.replace("cat file.txt", "for a; do case $a in */vars.yml) cat $a > $CI_TEST/vars;; esac; done; cat file.txt"))
+        code, out = self.tool("live", "v.yml", "--ref", "main", "--confirm", "app v.yml main")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.t / "vars").read_text(), '{"N": "draft", "M": "y"}')
+
+
 class Secrets(Base):
+    def test_every_line_is_masked(self):
+        self.on_mac()
+        self.store("TOKEN", "first-line\nsecond-line")
+        self.output("[CI/test]   | second-line first-line\n[CI/test] 🏁  Job succeeded\n")
+        out = self.tool("check")[1]
+        self.assertIn("| *** ***", out)
+        logs = list((ci.HOME / "logs").iterdir())
+        self.assertNotIn("-line", logs[0].read_text())
+        self.assertEqual(logs[0].stat().st_mode & 0o777, 0o600)
+
+    def test_leftovers_are_removed(self):
+        d = ci.HOME / "actions/0123456789abcdef/tmp"
+        d.mkdir(parents=True)
+        self.tool("check")
+        self.assertFalse(d.parent.exists())
+        self.assertTrue(ci.HOME.exists())
+
     def test_round_trip(self):
         self.on_mac()
         self.store("TOKEN", "two\nlines\n")
@@ -227,11 +282,19 @@ class Reading(unittest.TestCase):
     def test_events(self):
         for text, want in (("on: push\n", ["push"]), ("on: [push, pull_request]\n", ["push", "pull_request"]),
                            ("on:\n  push:\n    tags: ['v*']\n  schedule:\n    - cron: x\njobs:\n  a:\n", ["push", "schedule"]),
+                           ("on: # when\n    push:\n        branches: [main]\n    pull_request:\njobs:\n", ["push", "pull_request"]),
+                           ("on:\n- push\n- pull_request\njobs:\n", ["push", "pull_request"]),
                            ("on:\n  - push\n  - pull_request\n", ["push", "pull_request"])):
             self.assertEqual(ci.events_of(text), want)
 
+    def test_unreadable_events_stop(self):
+        for text in ("on: {push: {}}\n", "jobs:\n", "on:\n  surprise:\n"):
+            with self.assertRaises(ci.Stop):
+                ci.events_of(text)
+
     def test_secret_names(self):
-        self.assertEqual(ci.secret_names("${{ secrets.A }} ${{ secrets.GITHUB_TOKEN }}\n env-secret-1: B_C\n"), {"A", "B_C"})
+        self.assertEqual(ci.secret_names("${{ secrets.A }} ${{ secrets.GITHUB_TOKEN }}\n env-secret-1: B_C\n secret-name-1: D\n source named-secrets.sh"),
+                         {"A", "B_C", "D"})
 
 
 @unittest.skipUnless(REAL, "needs act: add --real")
@@ -240,13 +303,37 @@ class RealAct(Base):
         self.script("security", FAKE_SECURITY)
         self.script("gh", "#!/bin/sh\necho token\n")
 
+    def test_ctrl_c_runs_the_clean_up(self):
+        self.write(".github/workflows/deploy.yml", """on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo started && sleep 50
+      - if: always()
+        run: touch "$CI_TEST/cleaned"
+""")
+        self.commit("slow")
+        env = {**os.environ, "CI_LOCAL_HOME": str(self.t / "home2")}
+        patched = self.t / "tool"
+        patched.write_text(TOOL.read_text().replace('KEEP_ENV = {', 'KEEP_ENV = {"CI_TEST",', 1))
+        p = subprocess.Popen([sys.executable, str(patched), "check"], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        for line in p.stdout:
+            if "| started" in line:
+                p.send_signal(signal.SIGINT)
+                break
+        out = p.communicate(timeout=40)[0]
+        self.assertTrue((self.t / "cleaned").exists(), out)
+        self.assertNotEqual(p.returncode, 0)
+
     def test_check_and_deploy(self):
         self.store("TOKEN", "two\nlines")
         with mock.patch.object(ci, "master_key", return_value=(self.t / "keychain").read_text().strip()):
             code, out = self.tool("check")
             self.assertEqual(code, 0, out)
             self.assertNotIn("deployed", out)
-            code, out = self.tool("live", "deploy.yml", "--ref", "main", "--confirm", "app main")
+            code, out = self.tool("live", "deploy.yml", "--ref", "main", "--confirm", "app deploy.yml main")
             self.assertEqual(code, 0, out)
             self.assertIn("| deployed", out)
 

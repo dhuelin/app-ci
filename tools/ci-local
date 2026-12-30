@@ -13,6 +13,8 @@ Guide: docs/ci-local.md in dhuelin/app-ci.
 """
 import argparse
 import base64
+import contextlib
+import fcntl
 import getpass
 import json
 import os
@@ -27,6 +29,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+os.umask(0o077)
 HOME = Path(os.environ.get("CI_LOCAL_HOME") or Path.home() / ".ci-local")
 LINUX = ["ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"]
 MAC = ["xcode-27", "macos-latest", "macos-27", "macos-26", "macos-15"]
@@ -86,7 +89,7 @@ def workflow_text(folder, name):
             if not path.is_file():
                 raise Stop(f"There is no workflow {item} at this commit.")
             text = path.read_text()
-        text = re.sub(r"(?m)(^|\s)#.*$", r"\1", text)
+        text = without_comments(text)
         texts.append(text)
         for f in re.findall(r"uses:\s*['\"]?\./\.github/workflows/([\w.-]+)", text):
             queue.append((where, f))
@@ -96,14 +99,36 @@ def workflow_text(folder, name):
     return "\n".join(texts)
 
 
-def events_of(text):
+EVENTS = {"push", "pull_request", "pull_request_target", "workflow_dispatch", "workflow_call",
+          "workflow_run", "schedule", "release", "issues", "issue_comment", "repository_dispatch",
+          "create", "delete", "deployment", "deployment_status", "merge_group"}
+
+
+def without_comments(text):
+    return re.sub(r"(?m)(^|\s)#.*$", r"\1", text)
+
+
+def events_of(text, name="This workflow"):
     """The events in a workflow's own `on:` block."""
-    m = re.search(r"(?ms)^['\"]?on['\"]?:(.*?)(?=^\S|\Z)", text)
-    block = m.group(1) if m else ""
-    first = block.split("\n", 1)[0].strip()
-    if first:
-        return re.findall(r"[a-z_]+", first)
-    return re.findall(r"(?m)^  (?:- )?([a-z_]+)", block)
+    m = re.search(r"(?ms)^['\"]?on['\"]?:(.*?)(?=^[^\s-]|\Z)", without_comments(text))
+    first, _, block = (m.group(1) if m else "").partition("\n")
+    if first.strip():
+        found = [] if "{" in first else re.findall(r"[a-z_]+", first)
+    else:
+        lines = [x for x in block.split("\n") if x.strip()]
+        edge = min((len(x) - len(x.lstrip()) for x in lines), default=0)
+        found = [m.group(1) for x in lines if (m := re.match(r"(?:-\s+)?['\"]?([a-z_]+)", x[edge:]))]
+    # Never leave a workflow out because its events could not be read.
+    if not found or set(found) - EVENTS:
+        raise Stop(f"{name}: cannot read its `on:` block.")
+    return found
+
+
+def events(folder, name):
+    path = folder / ".github/workflows" / name
+    if not path.is_file():
+        raise Stop(f"There is no workflow {name} at this commit.")
+    return events_of(path.read_text(), name)
 
 
 def workflows(folder):
@@ -112,8 +137,8 @@ def workflows(folder):
 
 
 def secret_names(text):
-    names = set(re.findall(r"secrets\.([A-Za-z_]\w*)", text))
-    names |= set(re.findall(r"env-secret-\d+:\s*['\"]?([A-Z][A-Z0-9_]*)", text))
+    names = set(re.findall(r"(?<![\w-])secrets\.([A-Za-z_]\w*)", text))
+    names |= set(re.findall(r"(?:env-secret|secret-name)-\d+:\s*['\"]?([A-Z][A-Z0-9_]*)", text))
     return names - {"GITHUB_TOKEN"}
 
 
@@ -125,6 +150,41 @@ def obstacles(text):
     if re.search(r"github\.run_number|GITHUB_RUN_NUMBER", text):
         out.append("it uses GitHub's run number as a build number; give a free one with --run-number")
     return out
+
+
+def notes(text):
+    """What will be different here."""
+    out = []
+    if re.search(r"(?m)^\s+services:", text):
+        out.append("service containers (e.g. a database) are not started")
+    if re.search(r"(?m)^\s+container:", text):
+        out.append("a job wants to run in a container, which needs Docker")
+    return out
+
+
+def variables(repo, text):
+    """The repository's and environments' variables, if the workflow uses them."""
+    if not re.search(r"(?<![\w.-])vars\b", text):
+        return {}
+
+    def read(path):
+        out, page = {}, 1
+        while True:
+            data = gh(f"{path}/variables?per_page=30&page={page}")
+            out.update({v["name"]: v["value"] for v in data["variables"]})
+            if len(data["variables"]) < 30:
+                return out
+            page += 1
+
+    found = read(f"repos/{repo}/actions")
+    named = set(re.findall(r"environment:\s*(?:name:\s*)?['\"]?([\w.-]+)['\"]?\s*$", text, re.M))
+    known = {e["name"] for e in (gh(f"repos/{repo}/environments?per_page=100") or {}).get("environments", [])}
+    special = {}
+    for env in sorted(named & known):
+        for k, v in read(f"repos/{repo}/environments/{env}").items():
+            if special.setdefault(k, v) != v:
+                raise Stop(f"The variable {k} differs between this workflow's environments; that cannot run here.")
+    return {**found, **special}
 
 
 # ------------------------------------------------------------------- secrets
@@ -192,15 +252,16 @@ def cmd_secret(args):
         value = Path(args.file).expanduser().read_text()
     elif sys.stdin.isatty():
         value = getpass.getpass(f"{args.name} for {repo} (not shown): ")
+        # A terminal cuts long lines and takes only the first of several.
+        if len(value) >= 1000 or value.startswith(("-----BEGIN", "{")):
+            raise Stop("Not stored: too long for the terminal. Use --file, or `pbpaste | ci-local secret set NAME`.")
     else:
         value = sys.stdin.read()
     value = value.rstrip("\n")
     if not value:
         raise Stop("Nothing stored: the value is empty.")
     data = openssl(master_key(create=True), value.encode())
-    for d in (HOME, path.parent):
-        d.mkdir(parents=True, exist_ok=True)
-        d.chmod(0o700)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     path.chmod(0o600)
     print(f"{args.name} is stored for {repo}.")
@@ -296,14 +357,69 @@ def free_port():
         return s.getsockname()[1]
 
 
+@contextlib.contextmanager
+def alone():
+    """One run at a time: runs share the downloads and the Mac's keychain."""
+    with (HOME / "lock").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("Waiting for another ci-local run to finish.", flush=True)
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def keychains_kept():
+    """iOS signing steps switch the keychains and leave that to a throwaway machine."""
+    if platform.system() != "Darwin":
+        yield
+        return
+    paths = lambda what: re.findall(r'"(.+)"', run("security", what, "-d", "user", check=False))
+    default, listed = paths("default-keychain"), paths("list-keychains")
+    try:
+        yield
+    finally:
+        if listed and paths("list-keychains") != listed:
+            run("security", "list-keychains", "-d", "user", "-s", *listed)
+        if default and paths("default-keychain") != default:
+            run("security", "default-keychain", "-d", "user", "-s", *default)
+
+
+def tidy():
+    """Removes what act leaves behind after a failed job (it can hold keys)."""
+    for d in (HOME / "actions").glob("*"):
+        if re.fullmatch(r"[0-9a-f]{16}", d.name):
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def end(p):
+    """Lets act run the clean-up steps (`if: always()`) before it stops."""
+    print("\nStopping; clean-up steps still run.", flush=True)
+    try:
+        p.send_signal(signal.SIGINT)
+        p.communicate(timeout=60)
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
 def act(copy, tmp, repo, name, event_name, event, secrets, run_number=None, job=None):
     """Runs one workflow. Returns 'passed', 'failed', 'incomplete' or 'nothing'."""
     text = workflow_text(copy, name)
-    event_file = tmp / "event.json"
+    for n in notes(text):
+        print(f"{name}: {n}")
+    event_file, vars_file, empty, fifo = (tmp / n for n in ("event.json", "vars.yml", "empty", "secrets.yml"))
     event_file.write_text(json.dumps(event))
+    vars_file.write_text(json.dumps(variables(repo, text), ensure_ascii=False), encoding="utf-8")
+    empty.touch()
     here = LINUX + (MAC if platform.system() == "Darwin" else [])
-    cmd = ["act", event_name, "-W", f".github/workflows/{name}", "-e", str(event_file),
+    cmd = ["act", event_name, "-W", f".github/workflows/{name}", "-e", str(event_file), "--rm",
            "--env", f"GITHUB_REPOSITORY={repo}",
+           # Given explicitly, or act would read .env, .vars and .secrets of the repository.
+           "--env-file", str(empty), "--input-file", str(empty),
+           "--var-file", str(vars_file), "--secret-file", str(fifo),
            "--action-cache-path", str(HOME / "actions"),
            "--cache-server-path", str(HOME / "cache"), "--cache-server-addr", "127.0.0.1",
            "--artifact-server-path", str(HOME / "artifacts" / repo.replace("/", "-")),
@@ -314,41 +430,44 @@ def act(copy, tmp, repo, name, event_name, event, secrets, run_number=None, job=
         cmd += ["--env", f"GITHUB_RUN_NUMBER={run_number}"]
     if job:
         cmd += ["-j", job]
-    fifo = tmp / "secrets.yml"
-    if secrets:
-        # A pipe, not a file: the values are never written to the disk in clear.
-        # JSON is YAML, which act reads and which keeps line breaks intact.
-        os.mkfifo(fifo, 0o600)
-        cmd += ["--secret-file", str(fifo)]
-        threading.Thread(target=lambda: fifo.write_text(json.dumps(secrets)), daemon=True).start()
-
+    # act masks a secret only as a whole, but logs line by line.
+    hide = sorted({x.strip() for v in secrets.values() for x in v.split("\n") if len(x.strip()) > 3},
+                  key=len, reverse=True)
+    env = job_environment(text)
     log = HOME / "logs" / f"{repo.replace('/', '-')}-{name}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     print(f"\n=== {name} ===", flush=True)
     passed = failed = skipped = 0
-    p = subprocess.Popen(cmd, cwd=copy, env=job_environment(text), text=True, errors="replace",
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         start_new_session=True)
-    try:
-        with log.open("w") as out:
+    with alone(), keychains_kept(), log.open("w", encoding="utf-8") as out:
+        # A pipe, not a file: the values are never written to the disk in clear.
+        # JSON is YAML, which act reads and which keeps line breaks intact.
+        fifo.unlink(missing_ok=True)
+        os.mkfifo(fifo, 0o600)
+        threading.Thread(daemon=True, target=lambda: fifo.write_text(
+            json.dumps(secrets, ensure_ascii=False), encoding="utf-8")).start()
+        p = subprocess.Popen(cmd, cwd=copy, env=env, encoding="utf-8", errors="replace",
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        try:
             for line in p.stdout:
+                for value in hide:
+                    line = line.replace(value, "***")
                 out.write(line)
                 sys.stdout.write(line)
                 # act's own lines are "[workflow/job] text"; a step's output has a "|".
-                if re.match(r"\[[^\]]*\]\s+🏁\s+Job succeeded", line):
-                    passed += 1
-                elif re.match(r"\[[^\]]*\]\s+🏁\s+Job failed", line):
-                    failed += 1
-                elif re.match(r"\[[^\]]*\]\s+🚧\s+Skipping unsupported platform", line):
-                    skipped += 1
-        code = p.wait()
-    except BaseException:
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait()
-        raise
-    finally:
-        p.stdout.close()
-        fifo.unlink(missing_ok=True)
+                m = re.match(r"\[(?:(?!\]\s+\|).)*?\]\s+(🏁  Job succeeded|🏁  Job failed|🚧  Skipping)", line)
+                if m:
+                    passed += m.group(1).endswith("succeeded")
+                    failed += m.group(1).endswith("failed")
+                    skipped += m.group(1).endswith("Skipping")
+            code = p.wait()
+        except BaseException:
+            end(p)
+            raise
+        finally:
+            p.stdout.close()
+            fifo.unlink(missing_ok=True)
+            tidy()
     print(f"Log: {log}")
     if code or failed:
         return "failed"
@@ -375,10 +494,14 @@ def summary(results):
 
 def report(repo, sha, name, result):
     """Puts the result on the commit, clearly marked as a local run."""
-    if result != "nothing":
+    if result == "nothing":
+        return
+    try:
         run("gh", "api", f"repos/{repo}/statuses/{sha}", "-f", f"context=local/{name}",
             "-f", f"state={'success' if result == 'passed' else 'failure'}",
             "-f", f"description=ci-local: {WORDS[result].split(':')[0].lower()}")
+    except Stop as e:
+        print(f"Warning: the result is not on the commit in GitHub. {e}")
 
 
 def usable_secrets(repo, text):
@@ -397,8 +520,11 @@ def cmd_check(args):
         tmp = Path(t)
         copy = fresh_copy(root, tmp)
         event, sha = prepare_check(root, repo, copy, args.pr)
-        names = args.workflow or [n for n in workflows(copy) if "pull_request" in events_of(
-            (copy / ".github/workflows" / n).read_text())]
+        names = args.workflow or [n for n in workflows(copy) if "pull_request" in events(copy, n)]
+        for name in names:
+            # With --job, act runs a job whatever its event, so a deploy could slip in.
+            if "pull_request" not in events(copy, name):
+                raise Stop(f"{name} is not a pull request check. For a real run use: ci-local live {name}")
         if not names:
             raise Stop("No workflow here runs on pull requests.")
         results = {}
@@ -420,7 +546,7 @@ def cmd_live(args):
         copy = fresh_copy(root, tmp)
         event, sha = prepare_live(copy, args.ref, args.event, inputs)
         text = workflow_text(copy, args.workflow)
-        if args.event not in events_of((copy / ".github/workflows" / args.workflow).read_text()):
+        if args.event not in events(copy, args.workflow):
             raise Stop(f"{args.workflow} does not run on {args.event}.")
         blocked = [o for o in obstacles(text) if not (args.run_number and "--run-number" in o)]
         if blocked:
@@ -432,7 +558,7 @@ def cmd_live(args):
               f"  Secrets     {', '.join(sorted(secrets))}")
         if missing:
             print(f"  Not stored  {', '.join(missing)}")
-        expected = f"{repo.split('/')[1]} {args.ref}"
+        expected = f"{repo.split('/')[1]} {args.workflow} {args.ref}"
         if args.confirm != expected:
             if args.confirm or not sys.stdin.isatty():
                 raise Stop(f'Not started. To confirm, add --confirm "{expected}"')
@@ -449,13 +575,12 @@ def cmd_list(_):
     stored = stored_names(repo)
     for name in workflows(root):
         text = workflow_text(root, name)
-        events = events_of((root / ".github/workflows" / name).read_text())
-        print(f"{name}\n  runs on: {', '.join(events)}")
+        print(f"{name}\n  runs on: {', '.join(events(root, name))}")
         missing = sorted(secret_names(text) - stored)
         if missing:
             print(f"  secrets not stored here: {', '.join(missing)}")
-        for o in obstacles(text):
-            print(f"  live: {o}")
+        for n in notes(text) + [f"live: {o}" for o in obstacles(text)]:
+            print(f"  {n}")
     return 0
 
 
@@ -478,7 +603,7 @@ def main():
     l.add_argument("--event", default="push", choices=["push", "workflow_dispatch"])
     l.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
     l.add_argument("--run-number", type=int)
-    l.add_argument("--confirm", metavar='"REPOSITORY REF"', help="confirm without the question")
+    l.add_argument("--confirm", metavar='"REPOSITORY WORKFLOW REF"', help="confirm without the question")
     l.add_argument("--report", action="store_true", help="put the result on the commit in GitHub")
     l.set_defaults(do=cmd_live)
 
@@ -491,6 +616,8 @@ def main():
     args = p.parse_args()
     if args.command in ("check", "live") and not shutil.which("act"):
         raise Stop("act is not installed: brew install act")
+    HOME.mkdir(parents=True, exist_ok=True)
+    HOME.chmod(0o700)
     return args.do(args)
 
 
