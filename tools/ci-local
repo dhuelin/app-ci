@@ -29,7 +29,6 @@ import tempfile
 import threading
 from pathlib import Path
 
-os.umask(0o077)
 HOME = Path(os.environ.get("CI_LOCAL_HOME") or Path.home() / ".ci-local")
 LINUX = ["ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"]
 MAC = ["xcode-27", "macos-latest", "macos-27", "macos-26", "macos-15"]
@@ -101,7 +100,10 @@ def workflow_text(folder, name):
 
 EVENTS = {"push", "pull_request", "pull_request_target", "workflow_dispatch", "workflow_call",
           "workflow_run", "schedule", "release", "issues", "issue_comment", "repository_dispatch",
-          "create", "delete", "deployment", "deployment_status", "merge_group"}
+          "create", "delete", "deployment", "deployment_status", "merge_group",
+          "pull_request_review", "pull_request_review_comment", "check_run", "check_suite", "status",
+          "label", "milestone", "fork", "watch", "gollum", "page_build", "public", "registry_package",
+          "discussion", "discussion_comment", "branch_protection_rule"}
 
 
 def without_comments(text):
@@ -111,7 +113,10 @@ def without_comments(text):
 def events_of(text, name="This workflow"):
     """The events in a workflow's own `on:` block."""
     m = re.search(r"(?ms)^['\"]?on['\"]?:(.*?)(?=^[^\s-]|\Z)", without_comments(text))
-    first, _, block = (m.group(1) if m else "").partition("\n")
+    whole = m.group(1) if m else ""
+    first, _, block = whole.partition("\n")
+    if whole.strip().startswith("["):
+        first = whole if "]" in whole else "{"
     if first.strip():
         found = [] if "{" in first else re.findall(r"[a-z_]+", first)
     else:
@@ -395,9 +400,10 @@ def tidy():
 
 def end(p):
     """Lets act run the clean-up steps (`if: always()`) before it stops."""
-    print("\nStopping; clean-up steps still run.", flush=True)
     try:
         p.send_signal(signal.SIGINT)
+        with contextlib.suppress(OSError, ValueError):  # the terminal may be gone
+            print("\nStopping; clean-up steps still run.", flush=True)
         p.communicate(timeout=60)
     except BaseException:
         with contextlib.suppress(ProcessLookupError):
@@ -439,6 +445,7 @@ def act(copy, tmp, repo, name, event_name, event, secrets, run_number=None, job=
     print(f"\n=== {name} ===", flush=True)
     passed = failed = skipped = 0
     with alone(), keychains_kept(), log.open("w", encoding="utf-8") as out:
+        log.chmod(0o600)
         # A pipe, not a file: the values are never written to the disk in clear.
         # JSON is YAML, which act reads and which keeps line breaks intact.
         fifo.unlink(missing_ok=True)
@@ -504,10 +511,10 @@ def report(repo, sha, name, result):
         print(f"Warning: the result is not on the commit in GitHub. {e}")
 
 
-def usable_secrets(repo, text):
-    """Stored secrets the workflow asks for, and the names that are missing."""
+def usable_secrets(repo, text, allowed=True):
+    """Stored secrets the workflow asks for, and the names it does not get."""
     wanted = secret_names(text)
-    have = wanted & stored_names(repo)
+    have = wanted & stored_names(repo) if allowed else set()
     secrets = load_secrets(repo, have)
     # GitHub always provides this one; actions/checkout needs it.
     secrets["GITHUB_TOKEN"] = run("gh", "auth", "token")
@@ -529,9 +536,11 @@ def cmd_check(args):
             raise Stop("No workflow here runs on pull requests.")
         results = {}
         for name in names:
-            secrets, missing = usable_secrets(repo, workflow_text(copy, name))
+            # A pull request workflow may publish a preview; without its secrets it cannot.
+            secrets, missing = usable_secrets(repo, workflow_text(copy, name), args.secrets)
             if missing:
-                print(f"{name}: not stored on this Mac: {', '.join(missing)}")
+                print(f"{name} runs without these secrets: {', '.join(missing)}"
+                      + ("" if args.secrets else " (--secrets passes the stored ones)"))
             results[name] = act(copy, tmp, repo, name, "pull_request", event, secrets, job=args.job)
             if args.report and not args.job:
                 report(repo, sha, name, results[name])
@@ -558,6 +567,8 @@ def cmd_live(args):
               f"  Secrets     {', '.join(sorted(secrets))}")
         if missing:
             print(f"  Not stored  {', '.join(missing)}")
+        if inputs:
+            print(f"  Inputs      {', '.join(f'{k}={v}' for k, v in inputs.items())}")
         expected = f"{repo.split('/')[1]} {args.workflow} {args.ref}"
         if args.confirm != expected:
             if args.confirm or not sys.stdin.isatty():
@@ -594,6 +605,8 @@ def main():
     c.add_argument("--pr", type=int, help="a pull request on GitHub (default: the current commit)")
     c.add_argument("--workflow", action="append", help="only this file, e.g. build.yml (repeatable)")
     c.add_argument("--job", help="only this job and what it needs")
+    c.add_argument("--secrets", action="store_true",
+                   help="pass the stored secrets; a workflow that publishes a preview then does so")
     c.add_argument("--report", action="store_true", help="put the result on the commit in GitHub")
     c.set_defaults(do=cmd_check)
 
@@ -616,6 +629,10 @@ def main():
     args = p.parse_args()
     if args.command in ("check", "live") and not shutil.which("act"):
         raise Stop("act is not installed: brew install act")
+    def stop(*_):
+        raise KeyboardInterrupt
+    for s in (signal.SIGTERM, signal.SIGHUP):  # e.g. the terminal window is closed
+        signal.signal(s, stop)
     HOME.mkdir(parents=True, exist_ok=True)
     HOME.chmod(0o700)
     return args.do(args)
@@ -628,3 +645,5 @@ if __name__ == "__main__":
         sys.exit(f"ci-local: {e}")
     except KeyboardInterrupt:
         sys.exit("ci-local: stopped")
+    except BrokenPipeError:
+        os._exit(1)

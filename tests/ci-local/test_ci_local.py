@@ -250,7 +250,7 @@ class Secrets(Base):
         self.on_mac()
         self.store("TOKEN", "first-line\nsecond-line")
         self.output("[CI/test]   | second-line first-line\n[CI/test] 🏁  Job succeeded\n")
-        out = self.tool("check")[1]
+        out = self.tool("check", "--secrets")[1]
         self.assertIn("| *** ***", out)
         logs = list((ci.HOME / "logs").iterdir())
         self.assertNotIn("-line", logs[0].read_text())
@@ -270,7 +270,10 @@ class Secrets(Base):
         f = ci.HOME / "secrets/acme/app/TOKEN"
         self.assertNotIn(b"lines", f.read_bytes())
         self.assertEqual(f.stat().st_mode & 0o777, 0o600)
-        code, out = self.tool("check")
+        out = self.tool("check")[1]
+        self.assertIn("without these secrets: TOKEN", out)
+        self.assertNotIn("TOKEN\": \"two", (self.t / "secrets").read_text())
+        code, out = self.tool("check", "--secrets")
         self.assertEqual(code, 0, out)
         self.assertEqual((self.t / "secrets").read_text(), '{"TOKEN": "two\\nlines", "GITHUB_TOKEN": "token"}')
         self.assertEqual(self.tool("secret", "list")[1], "OTHER\nTOKEN\n")
@@ -282,6 +285,8 @@ class Reading(unittest.TestCase):
     def test_events(self):
         for text, want in (("on: push\n", ["push"]), ("on: [push, pull_request]\n", ["push", "pull_request"]),
                            ("on:\n  push:\n    tags: ['v*']\n  schedule:\n    - cron: x\njobs:\n  a:\n", ["push", "schedule"]),
+                           ("on: [push,\n  pull_request]\njobs:\n", ["push", "pull_request"]),
+                           ("on:\n  [push,\n  pull_request]\njobs:\n", ["push", "pull_request"]),
                            ("on: # when\n    push:\n        branches: [main]\n    pull_request:\njobs:\n", ["push", "pull_request"]),
                            ("on:\n- push\n- pull_request\njobs:\n", ["push", "pull_request"]),
                            ("on:\n  - push\n  - pull_request\n", ["push", "pull_request"])):
@@ -303,7 +308,7 @@ class RealAct(Base):
         self.script("security", FAKE_SECURITY)
         self.script("gh", "#!/bin/sh\necho token\n")
 
-    def test_ctrl_c_runs_the_clean_up(self):
+    def slow_run(self):
         self.write(".github/workflows/deploy.yml", """on: pull_request
 jobs:
   a:
@@ -313,19 +318,51 @@ jobs:
       - if: always()
         run: touch "$CI_TEST/cleaned"
 """)
-        self.commit("slow")
-        env = {**os.environ, "CI_LOCAL_HOME": str(self.t / "home2")}
+        if self.git("status", "--porcelain"):
+            self.commit("slow")
         patched = self.t / "tool"
-        patched.write_text(TOOL.read_text().replace('KEEP_ENV = {', 'KEEP_ENV = {"CI_TEST",', 1))
-        p = subprocess.Popen([sys.executable, str(patched), "check"], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
+        patched.write_text(TOOL.read_text().replace("KEEP_ENV = {", 'KEEP_ENV = {"CI_TEST",', 1))
+        p = subprocess.Popen([sys.executable, str(patched), "check"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True,
+                             env={**os.environ, "CI_LOCAL_HOME": str(self.t / "home2")})
         for line in p.stdout:
             if "| started" in line:
-                p.send_signal(signal.SIGINT)
-                break
-        out = p.communicate(timeout=40)[0]
-        self.assertTrue((self.t / "cleaned").exists(), out)
+                return p
+        self.fail("the job did not start")
+
+    def cleaned(self, p):
+        self.assertTrue((self.t / "cleaned").exists())
         self.assertNotEqual(p.returncode, 0)
+        self.assertEqual([d for d in (self.t / "home2/actions").iterdir() if len(d.name) == 16], [])
+
+    def test_a_stopped_run_cleans_up(self):
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(s):
+                p = self.slow_run()
+                p.send_signal(s)
+                p.communicate(timeout=40)
+                self.cleaned(p)
+                (self.t / "cleaned").unlink()
+
+    def test_a_closed_terminal_cleans_up(self):
+        p = self.slow_run()
+        p.stdout.close()
+        p.send_signal(signal.SIGHUP)
+        p.wait(40)
+        self.cleaned(p)
+
+    def test_files_have_normal_modes(self):
+        self.write(".github/workflows/deploy.yml", """on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: touch new && ls -l file.txt new | cut -c1-10
+""")
+        self.commit("modes")
+        out = self.tool("check")[1]
+        self.assertEqual(out.count("| -rw-r--r--"), 2, out)
 
     def test_check_and_deploy(self):
         self.store("TOKEN", "two\nlines")

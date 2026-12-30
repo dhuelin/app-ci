@@ -53,8 +53,10 @@ ci-local secret list
 
 They are encrypted under `~/.ci-local/secrets`; the key is in the macOS
 keychain. As on GitHub, a workflow gets only the secrets it names, and the
-values are masked in the log. Variables (`vars`) are read from GitHub. Checks get them too, so pull requests from other
-repositories are refused.
+values are masked in the log. Variables (`vars`) are read from GitHub.
+`check` runs without the stored secrets unless you add `--secrets`: a workflow
+that publishes a preview from a pull request would otherwise publish it. Pull
+requests from other repositories are always refused.
 
 ## What differs from GitHub
 
@@ -63,7 +65,7 @@ repositories are refused.
 - **No service containers** (a database next to the job), and a job with its own
   `container:` needs Docker. `ci-local` says so when a workflow uses them.
 - **Approvals of GitHub environments are not asked.**
-- **Path and branch filters are not applied.** `check` runs every workflow that
+- **Path, branch and `types` filters are not applied.** `check` runs every workflow that
   has a `pull_request` trigger; choose with `--workflow`.
 - **Nothing starts by itself**: no schedules, no run on push.
 - **GitHub's own sign-in (`id-token`) does not exist here.** A workflow that
