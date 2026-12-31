@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""Run a repository's GitHub workflows on this computer.
+
+Reads the workflow files as they are and runs them with act
+(https://github.com/nektos/act) directly on the machine, without Docker.
+Guide: docs/ci-local.md in dhuelin/app-ci.
+
+  ci-local list                         what is there and what can run here
+  ci-local check                        pull request checks for the current commit
+  ci-local check --pr 32                the same for a pull request on GitHub
+  ci-local live deploy.yml --ref main   a real deploy or release; asks first
+  ci-local secret set NAME              store a secret, encrypted, on this Mac
+"""
+import argparse
+import base64
+import contextlib
+import fcntl
+import getpass
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+# Resolved, because tar and npm do not follow a link in the path (/var on macOS).
+HOME = Path(os.environ.get("CI_LOCAL_HOME") or Path.home() / ".ci-local").resolve()
+LINUX = ["ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"]
+MAC = ["xcode-27", "macos-latest", "macos-27", "macos-26", "macos-15"]
+# What a job may see of this shell. act hands its whole environment to every
+# step, so tokens that happen to be exported here must not get in.
+KEEP_ENV = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TERM",
+    "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR", "SSH_AUTH_SOCK",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
+}
+
+
+class Stop(Exception):
+    """A problem to show without a stack trace."""
+
+
+def run(*cmd, cwd=None, check=True, data=None):
+    p = subprocess.run(cmd, cwd=cwd, input=data, capture_output=True, text=True)
+    if check and p.returncode:
+        raise Stop(f"{' '.join(cmd[:3])} failed: {(p.stderr or p.stdout).strip()}")
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def gh(path, *args):
+    return json.loads(run("gh", "api", path, *args) or "null")
+
+
+# ---------------------------------------------------------------- repository
+
+def repository():
+    """(folder, 'owner/name') of the repository we are in."""
+    root = run("git", "rev-parse", "--show-toplevel", check=False)
+    if not root:
+        raise Stop("Run this inside a repository.")
+    url = run("git", "remote", "get-url", "origin", cwd=root)
+    m = re.search(r"([^/:]+/[^/]+?)(?:\.git)?/?$", url)
+    if not m:
+        raise Stop(f"Cannot read the repository name from {url}")
+    return Path(root), m.group(1)
+
+
+def workflow_text(folder, name):
+    """A workflow's text together with every workflow it calls."""
+    seen, queue, texts = set(), [("", name)], []
+    while queue:
+        where, item = queue.pop()
+        if (where, item) in seen:
+            continue
+        seen.add((where, item))
+        if where:
+            repo, ref = where.split("@", 1)
+            raw = gh(f"repos/{repo}/contents/.github/workflows/{item}?ref={ref}")
+            text = base64.b64decode(raw["content"]).decode()
+        else:
+            path = folder / ".github/workflows" / item
+            if not path.is_file():
+                raise Stop(f"There is no workflow {item} at this commit.")
+            text = path.read_text()
+        text = without_comments(text)
+        texts.append(text)
+        for f in re.findall(r"uses:\s*['\"]?\./\.github/workflows/([\w.-]+)", text):
+            queue.append((where, f))
+        for repo, f, ref in re.findall(
+                r"uses:\s*['\"]?([\w.-]+/[\w.-]+)/\.github/workflows/([\w.-]+)@([\w./-]+)", text):
+            queue.append((f"{repo}@{ref}", f))
+    return "\n".join(texts)
+
+
+EVENTS = {"push", "pull_request", "pull_request_target", "workflow_dispatch", "workflow_call",
+          "workflow_run", "schedule", "release", "issues", "issue_comment", "repository_dispatch",
+          "create", "delete", "deployment", "deployment_status", "merge_group",
+          "pull_request_review", "pull_request_review_comment", "check_run", "check_suite", "status",
+          "label", "milestone", "fork", "watch", "gollum", "page_build", "public", "registry_package",
+          "discussion", "discussion_comment", "branch_protection_rule"}
+
+
+def without_comments(text):
+    return re.sub(r"(?m)(^|\s)#.*$", r"\1", text)
+
+
+def events_of(text, name="This workflow"):
+    """The events in a workflow's own `on:` block."""
+    m = re.search(r"(?ms)^['\"]?on['\"]?:(.*?)(?=^[^\s-]|\Z)", without_comments(text))
+    whole = m.group(1) if m else ""
+    first, _, block = whole.partition("\n")
+    if whole.strip().startswith("["):
+        first = whole if "]" in whole else "{"
+    if first.strip():
+        found = [] if "{" in first else re.findall(r"[a-z_]+", first)
+    else:
+        lines = [x for x in block.split("\n") if x.strip()]
+        edge = min((len(x) - len(x.lstrip()) for x in lines), default=0)
+        found = [m.group(1) for x in lines if (m := re.match(r"(?:-\s+)?['\"]?([a-z_]+)", x[edge:]))]
+    # Never leave a workflow out because its events could not be read.
+    if not found or set(found) - EVENTS:
+        raise Stop(f"{name}: cannot read its `on:` block.")
+    return found
+
+
+def events(folder, name):
+    path = folder / ".github/workflows" / name
+    if not path.is_file():
+        raise Stop(f"There is no workflow {name} at this commit.")
+    return events_of(path.read_text(), name)
+
+
+def workflows(folder):
+    d = folder / ".github/workflows"
+    return sorted(p.name for p in d.glob("*.y*ml")) if d.is_dir() else []
+
+
+def secret_names(text):
+    names = set(re.findall(r"(?<![\w-])secrets\.([A-Za-z_]\w*)", text))
+    names |= set(re.findall(r"(?:env-secret|secret-name)-\d+:\s*['\"]?([A-Z][A-Z0-9_]*)", text))
+    return names - {"GITHUB_TOKEN"}
+
+
+def obstacles(text):
+    """Reasons why a live run of this workflow cannot be done here."""
+    out = []
+    if re.search(r"id-token:\s*write", text):
+        out.append("it signs in with GitHub's own identity (id-token), which only exists on GitHub")
+    if re.search(r"github\.run_number|GITHUB_RUN_NUMBER", text):
+        out.append("it uses GitHub's run number as a build number; give a free one with --run-number")
+    return out
+
+
+def notes(text):
+    """What will be different here."""
+    out = []
+    if re.search(r"(?m)^\s+services:", text):
+        out.append("service containers (e.g. a database) are not started")
+    if re.search(r"(?m)^\s+container:", text):
+        out.append("a job wants to run in a container, which needs Docker")
+    return out
+
+
+def variables(repo, text):
+    """The repository's and environments' variables, if the workflow uses them."""
+    if not re.search(r"(?<![\w.-])vars\b", text):
+        return {}
+
+    def read(path):
+        out, page = {}, 1
+        while True:
+            data = gh(f"{path}/variables?per_page=30&page={page}")
+            out.update({v["name"]: v["value"] for v in data["variables"]})
+            if len(data["variables"]) < 30:
+                return out
+            page += 1
+
+    found = read(f"repos/{repo}/actions")
+    named = set(re.findall(r"environment:\s*(?:name:\s*)?['\"]?([\w.-]+)['\"]?\s*$", text, re.M))
+    known = {e["name"] for e in (gh(f"repos/{repo}/environments?per_page=100") or {}).get("environments", [])}
+    special = {}
+    for env in sorted(named & known):
+        for k, v in read(f"repos/{repo}/environments/{env}").items():
+            if special.setdefault(k, v) != v:
+                raise Stop(f"The variable {k} differs between this workflow's environments; that cannot run here.")
+    return {**found, **special}
+
+
+# ------------------------------------------------------------------- secrets
+# One encrypted file per secret under ~/.ci-local/secrets/<owner>/<name>/. The
+# key to all of them is in the macOS keychain.
+
+def master_key(create=False):
+    if platform.system() != "Darwin":
+        raise Stop("Secrets can only be stored on a Mac (they use its keychain).")
+    find = ("security", "find-generic-password", "-s", "ci-local", "-a", "key", "-w")
+    key = run(*find, check=False)
+    if not key and create:
+        # Through stdin, so the key never shows in the process list.
+        run("security", "-i", data=f"add-generic-password -s ci-local -a key -w {os.urandom(32).hex()}\n")
+        key = run(*find, check=False)
+    if not key:
+        raise Stop("The key for the stored secrets is not in the keychain.")
+    return key
+
+
+def openssl(key, value, decrypt=False):
+    r, w = os.pipe()
+    os.write(w, key.encode() + b"\n")
+    os.close(w)
+    try:
+        p = subprocess.run(
+            ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-pass", f"fd:{r}"] + (["-d"] if decrypt else []),
+            input=value, capture_output=True, pass_fds=[r])
+    finally:
+        os.close(r)
+    if p.returncode:
+        raise Stop("A stored secret could not be read or written.")
+    return p.stdout
+
+
+def secret_dir(repo):
+    return HOME / "secrets" / repo
+
+
+def stored_names(repo):
+    d = secret_dir(repo)
+    return {p.name for p in d.iterdir()} if d.is_dir() else set()
+
+
+def load_secrets(repo, names):
+    if not names:
+        return {}
+    key = master_key()
+    return {n: openssl(key, (secret_dir(repo) / n).read_bytes(), True).decode() for n in names}
+
+
+def cmd_secret(args):
+    _, repo = repository()
+    if args.action == "list":
+        print("\n".join(sorted(stored_names(repo))) or f"No secrets stored for {repo}.")
+        return 0
+    if not re.fullmatch(r"[A-Za-z_]\w*", args.name or ""):
+        raise Stop("Give the secret's name, e.g. CLOUDFLARE_API_TOKEN.")
+    path = secret_dir(repo) / args.name
+    if args.action == "delete":
+        path.unlink(missing_ok=True)
+        print(f"{args.name} is deleted from this Mac.")
+        return 0
+    if args.file:
+        value = Path(args.file).expanduser().read_text()
+    elif sys.stdin.isatty():
+        value = getpass.getpass(f"{args.name} for {repo} (not shown): ")
+        # A terminal cuts long lines and takes only the first of several.
+        if len(value) >= 1000 or value.startswith(("-----BEGIN", "{")):
+            raise Stop("Not stored: too long for the terminal. Use --file, or `pbpaste | ci-local secret set NAME`.")
+    else:
+        value = sys.stdin.read()
+    value = value.rstrip("\n")
+    if not value:
+        raise Stop("Nothing stored: the value is empty.")
+    data = openssl(master_key(create=True), value.encode())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(0o600)
+    print(f"{args.name} is stored for {repo}.")
+    return 0
+
+
+# ----------------------------------------------------------------- the runs
+
+def fresh_copy(root, into):
+    """A clone with GitHub's branches and tags; the working folder stays alone."""
+    url = run("git", "remote", "get-url", "origin", cwd=root)
+    copy = into / root.name
+    run("git", "clone", "-q", "--no-checkout", "--no-hardlinks", str(root), str(copy))
+    run("git", "remote", "set-url", "origin", url, cwd=copy)
+    run("git", "fetch", "-q", "--prune", "--force", "--tags", "origin",
+        "+refs/heads/*:refs/remotes/origin/*", cwd=copy)
+    return copy
+
+
+def prepare_check(root, repo, copy, pr):
+    """Checks out what GitHub would test. Returns (event, commit to report on)."""
+    if pr:
+        data = gh(f"repos/{repo}/pulls/{pr}")
+        if ((data["head"].get("repo") or {}).get("full_name") or "").lower() != repo.lower():
+            raise Stop("This pull request comes from another repository. Its code does not run on this computer.")
+        if data["state"] != "open":
+            raise Stop(f"Pull request {pr} is not open.")
+        head = data["head"]["sha"]
+        run("git", "checkout", "-q", "--detach", f"origin/{data['base']['ref']}", cwd=copy)
+        # GitHub tests the pull request merged into its base, so do the same.
+        merged = subprocess.run(
+            ["git", "-c", "user.name=ci-local", "-c", "user.email=ci-local@localhost",
+             "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "ci-local", head],
+            cwd=copy, capture_output=True, text=True)
+        if merged.returncode:
+            raise Stop(f"Pull request {pr} does not merge cleanly into {data['base']['ref']}.")
+        base = data["base"]["sha"] = run("git", "rev-parse", f"origin/{data['base']['ref']}", cwd=copy)
+        event = {"action": "synchronize", "number": pr, "pull_request": data}
+    else:
+        head = run("git", "rev-parse", "HEAD", cwd=root)
+        run("git", "checkout", "-q", "--detach", head, cwd=copy)
+        branch = run("git", "branch", "--show-current", cwd=root) or "local"
+        remote = run("git", "branch", "-r", "--format=%(refname:short)", cwd=copy).split()
+        target = "dev" if "origin/dev" in remote and branch != "dev" else "main"
+        base = run("git", "merge-base", "HEAD", f"origin/{target}", cwd=copy)
+        event = {"action": "synchronize", "number": 0, "pull_request": {
+            "number": 0, "draft": False,
+            "head": {"ref": branch, "sha": head, "repo": {"full_name": repo}},
+            "base": {"ref": target, "sha": base, "repo": {"full_name": repo}}}}
+        if run("git", "status", "--porcelain", cwd=root):
+            print("Note: changes that are not committed are not part of this run.")
+    return event, head
+
+
+def prepare_live(copy, ref, event_name, inputs):
+    """Checks out a branch or tag exactly as it is on GitHub."""
+    for full, spec in ((f"refs/heads/{ref}", f"refs/remotes/origin/{ref}"), (f"refs/tags/{ref}", f"refs/tags/{ref}")):
+        # Ask GitHub, so a tag that exists only on this computer does not count.
+        if run("git", "ls-remote", "origin", full, cwd=copy):
+            sha = run("git", "rev-parse", f"{spec}^{{commit}}", cwd=copy)
+            break
+    else:
+        raise Stop(f"GitHub has no branch or tag {ref}.")
+    if full.startswith("refs/heads/"):
+        run("git", "checkout", "-q", "-B", ref, sha, cwd=copy)
+    else:
+        run("git", "checkout", "-q", "--detach", sha, cwd=copy)
+    event = {"ref": full, "after": sha}
+    if event_name == "workflow_dispatch":
+        event["inputs"] = inputs
+    return event, sha
+
+
+def job_environment(text):
+    env = {k: v for k, v in os.environ.items() if k in KEEP_ENV}
+    if platform.system() == "Darwin" and re.search(r"sed -i (?!'')", text):
+        # Steps written for Linux: `sed -i` needs GNU sed.
+        for prefix in ("/opt/homebrew", "/usr/local"):
+            gnu = Path(prefix) / "opt/gnu-sed/libexec/gnubin"
+            if gnu.is_dir():
+                env["PATH"] = f"{gnu}:{env['PATH']}"
+                break
+        else:
+            raise Stop("This workflow needs GNU sed: brew install gnu-sed")
+    if re.search(r"\bgradlew?\b", text) and not (env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")):
+        sdk = Path.home() / ("Library/Android/sdk" if platform.system() == "Darwin" else "Android/Sdk")
+        if sdk.is_dir():  # where Android Studio puts it
+            env["ANDROID_HOME"] = str(sdk)
+        else:
+            print("No Android SDK found, so an Android build will fail here. "
+                  "Install Android Studio or set ANDROID_HOME.")
+    env["ACT_DISABLE_VERSION_CHECK"] = "1"
+    return env
+
+
+def free_port():
+    """So that two runs at the same time do not get in each other's way."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@contextlib.contextmanager
+def alone():
+    """One run at a time: runs share the downloads and the Mac's keychain."""
+    with (HOME / "lock").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("Waiting for another ci-local run to finish.", flush=True)
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def keychains_kept():
+    """iOS signing steps switch the keychains and leave that to a throwaway machine."""
+    if platform.system() != "Darwin":
+        yield
+        return
+    paths = lambda what: re.findall(r'"(.+)"', run("security", what, "-d", "user", check=False))
+    default, listed = paths("default-keychain"), paths("list-keychains")
+    try:
+        yield
+    finally:
+        if listed and paths("list-keychains") != listed:
+            run("security", "list-keychains", "-d", "user", "-s", *listed)
+        if default and paths("default-keychain") != default:
+            run("security", "default-keychain", "-d", "user", "-s", *default)
+
+
+def tidy():
+    """Removes what act leaves behind after a failed job (it can hold keys)."""
+    for d in (HOME / "actions").glob("*"):
+        if re.fullmatch(r"[0-9a-f]{16}", d.name):
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def end(p):
+    """Lets act run the clean-up steps (`if: always()`) before it stops."""
+    try:
+        p.send_signal(signal.SIGINT)
+        with contextlib.suppress(OSError, ValueError):  # the terminal may be gone
+            print("\nStopping; clean-up steps still run.", flush=True)
+        p.communicate(timeout=60)
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
+def act(copy, tmp, repo, name, event_name, event, secrets, run_number=None, job=None):
+    """Runs one workflow. Returns 'passed', 'failed', 'incomplete' or 'nothing'."""
+    text = workflow_text(copy, name)
+    for n in notes(text):
+        print(f"{name}: {n}")
+    event_file, vars_file, empty, fifo = (tmp / n for n in ("event.json", "vars.yml", "empty", "secrets.yml"))
+    event_file.write_text(json.dumps(event))
+    vars_file.write_text(json.dumps(variables(repo, text), ensure_ascii=False), encoding="utf-8")
+    empty.touch()
+    here = LINUX + (MAC if platform.system() == "Darwin" else [])
+    cmd = ["act", event_name, "-W", f".github/workflows/{name}", "-e", str(event_file), "--rm",
+           "--env", f"GITHUB_REPOSITORY={repo}",
+           # Given explicitly, or act would read .env, .vars and .secrets of the repository.
+           "--env-file", str(empty), "--input-file", str(empty),
+           "--var-file", str(vars_file), "--secret-file", str(fifo),
+           "--action-cache-path", str(HOME / "actions"),
+           "--cache-server-path", str(HOME / "cache"), "--cache-server-addr", "127.0.0.1",
+           "--artifact-server-path", str(HOME / "artifacts" / repo.replace("/", "-")),
+           "--artifact-server-addr", "127.0.0.1", "--artifact-server-port", str(free_port())]
+    for label in here:
+        cmd += ["-P", f"{label}=-self-hosted"]
+    if run_number:
+        cmd += ["--env", f"GITHUB_RUN_NUMBER={run_number}"]
+    if job:
+        cmd += ["-j", job]
+    # act masks a secret only as a whole, but logs line by line.
+    hide = sorted({x.strip() for v in secrets.values() for x in v.split("\n") if len(x.strip()) > 3},
+                  key=len, reverse=True)
+    env = job_environment(text)
+    log = HOME / "logs" / f"{repo.replace('/', '-')}-{name}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    print(f"\n=== {name} ===", flush=True)
+    passed = failed = skipped = 0
+    with alone(), keychains_kept(), log.open("w", encoding="utf-8") as out:
+        log.chmod(0o600)
+        # A pipe, not a file: the values are never written to the disk in clear.
+        # JSON is YAML, which act reads and which keeps line breaks intact.
+        fifo.unlink(missing_ok=True)
+        os.mkfifo(fifo, 0o600)
+        threading.Thread(daemon=True, target=lambda: fifo.write_text(
+            json.dumps(secrets, ensure_ascii=False), encoding="utf-8")).start()
+        p = subprocess.Popen(cmd, cwd=copy, env=env, encoding="utf-8", errors="replace",
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        try:
+            for line in p.stdout:
+                for value in hide:
+                    line = line.replace(value, "***")
+                out.write(line)
+                sys.stdout.write(line)
+                # act's own lines are "[workflow/job] text"; a step's output has a "|".
+                m = re.match(r"\[(?:(?!\]\s+\|).)*?\]\s+(🏁  Job succeeded|🏁  Job failed|🚧  Skipping)", line)
+                if m:
+                    passed += m.group(1).endswith("succeeded")
+                    failed += m.group(1).endswith("failed")
+                    skipped += m.group(1).endswith("Skipping")
+            code = p.wait()
+        except BaseException:
+            end(p)
+            raise
+        finally:
+            p.stdout.close()
+            fifo.unlink(missing_ok=True)
+            tidy()
+    print(f"Log: {log}")
+    if code or failed:
+        return "failed"
+    if skipped:
+        return "incomplete"
+    return "passed" if passed else "nothing"
+
+
+WORDS = {
+    "passed": "passed",
+    "failed": "FAILED",
+    "incomplete": "INCOMPLETE: a job needs another kind of machine and did not run",
+    "nothing": "nothing to do for this event",
+}
+
+
+def summary(results):
+    print("\nResult")
+    for name, result in results.items():
+        print(f"  {name}: {WORDS[result]}")
+    ran = [r for r in results.values() if r != "nothing"]
+    return 0 if ran and all(r == "passed" for r in ran) else 1
+
+
+def report(repo, sha, name, result):
+    """Puts the result on the commit, clearly marked as a local run."""
+    if result == "nothing":
+        return
+    try:
+        run("gh", "api", f"repos/{repo}/statuses/{sha}", "-f", f"context=local/{name}",
+            "-f", f"state={'success' if result == 'passed' else 'failure'}",
+            "-f", f"description=ci-local: {WORDS[result].split(':')[0].lower()}")
+    except Stop as e:
+        print(f"Warning: the result is not on the commit in GitHub. {e}")
+
+
+def usable_secrets(repo, text, allowed=True):
+    """Stored secrets the workflow asks for, and the names it does not get."""
+    wanted = secret_names(text)
+    have = wanted & stored_names(repo) if allowed else set()
+    secrets = load_secrets(repo, have)
+    # GitHub always provides this one; actions/checkout needs it.
+    secrets["GITHUB_TOKEN"] = run("gh", "auth", "token")
+    return secrets, sorted(wanted - have)
+
+
+def cmd_check(args):
+    root, repo = repository()
+    with tempfile.TemporaryDirectory(prefix="ci-local-") as t:
+        tmp = Path(t)
+        copy = fresh_copy(root, tmp)
+        event, sha = prepare_check(root, repo, copy, args.pr)
+        names = args.workflow or [n for n in workflows(copy) if "pull_request" in events(copy, n)]
+        for name in names:
+            # With --job, act runs a job whatever its event, so a deploy could slip in.
+            if "pull_request" not in events(copy, name):
+                raise Stop(f"{name} is not a pull request check. For a real run use: ci-local live {name}")
+        if not names:
+            raise Stop("No workflow here runs on pull requests.")
+        results = {}
+        for name in names:
+            # A pull request workflow may publish a preview; without its secrets it cannot.
+            secrets, missing = usable_secrets(repo, workflow_text(copy, name), args.secrets)
+            if missing:
+                print(f"{name} runs without these secrets: {', '.join(missing)}"
+                      + ("" if args.secrets else " (--secrets passes the stored ones)"))
+            results[name] = act(copy, tmp, repo, name, "pull_request", event, secrets, job=args.job)
+            if args.report and not args.job:
+                report(repo, sha, name, results[name])
+        return summary(results)
+
+
+def cmd_live(args):
+    root, repo = repository()
+    inputs = dict(i.split("=", 1) for i in args.input)
+    with tempfile.TemporaryDirectory(prefix="ci-local-") as t:
+        tmp = Path(t)
+        copy = fresh_copy(root, tmp)
+        event, sha = prepare_live(copy, args.ref, args.event, inputs)
+        text = workflow_text(copy, args.workflow)
+        if args.event not in events(copy, args.workflow):
+            raise Stop(f"{args.workflow} does not run on {args.event}.")
+        blocked = [o for o in obstacles(text) if not (args.run_number and "--run-number" in o)]
+        if blocked:
+            raise Stop(f"{args.workflow} cannot run here: " + "; ".join(blocked) + ".")
+        secrets, missing = usable_secrets(repo, text)
+        print(f"This is a real run and can change what users see.\n"
+              f"  Repository  {repo}\n  Workflow    {args.workflow} ({args.event})\n"
+              f"  Commit      {args.ref} at {sha[:8]}: {run('git', 'log', '-1', '--format=%s', sha, cwd=copy)}\n"
+              f"  Secrets     {', '.join(sorted(secrets))}")
+        if missing:
+            print(f"  Not stored  {', '.join(missing)}")
+        if inputs:
+            print(f"  Inputs      {', '.join(f'{k}={v}' for k, v in inputs.items())}")
+        expected = f"{repo.split('/')[1]} {args.workflow} {args.ref}"
+        if args.confirm != expected:
+            if args.confirm or not sys.stdin.isatty():
+                raise Stop(f'Not started. To confirm, add --confirm "{expected}"')
+            if input(f'Type "{expected}" to start: ').strip() != expected:
+                raise Stop("Not started.")
+        result = act(copy, tmp, repo, args.workflow, args.event, event, secrets, args.run_number)
+        if args.report:
+            report(repo, sha, args.workflow, result)
+        return summary({args.workflow: result})
+
+
+def cmd_list(_):
+    root, repo = repository()
+    stored = stored_names(repo)
+    for name in workflows(root):
+        text = workflow_text(root, name)
+        print(f"{name}\n  runs on: {', '.join(events(root, name))}")
+        missing = sorted(secret_names(text) - stored)
+        if missing:
+            print(f"  secrets not stored here: {', '.join(missing)}")
+        for n in notes(text) + [f"live: {o}" for o in obstacles(text)]:
+            print(f"  {n}")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog="ci-local", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("list").set_defaults(do=cmd_list)
+
+    c = sub.add_parser("check", help="run the pull request checks")
+    c.add_argument("--pr", type=int, help="a pull request on GitHub (default: the current commit)")
+    c.add_argument("--workflow", action="append", help="only this file, e.g. build.yml (repeatable)")
+    c.add_argument("--job", help="only this job and what it needs")
+    c.add_argument("--secrets", action="store_true",
+                   help="pass the stored secrets; a workflow that publishes a preview then does so")
+    c.add_argument("--report", action="store_true", help="put the result on the commit in GitHub")
+    c.set_defaults(do=cmd_check)
+
+    l = sub.add_parser("live", help="run a real deploy or release")
+    l.add_argument("workflow")
+    l.add_argument("--ref", required=True, help="branch or tag on GitHub, e.g. main or v1.2.0")
+    l.add_argument("--event", default="push", choices=["push", "workflow_dispatch"])
+    l.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
+    l.add_argument("--run-number", type=int)
+    l.add_argument("--confirm", metavar='"REPOSITORY WORKFLOW REF"', help="confirm without the question")
+    l.add_argument("--report", action="store_true", help="put the result on the commit in GitHub")
+    l.set_defaults(do=cmd_live)
+
+    s = sub.add_parser("secret", help="secrets stored on this Mac for this repository")
+    s.add_argument("action", choices=["set", "list", "delete"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--file", help="read the value from a file (e.g. a .p8 key)")
+    s.set_defaults(do=cmd_secret)
+
+    args = p.parse_args()
+    if args.command in ("check", "live") and not shutil.which("act"):
+        raise Stop("act is not installed: brew install act")
+    def stop(*_):
+        raise KeyboardInterrupt
+    # SIGINT too: a shell starts background jobs with Ctrl-C ignored.
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # e.g. the terminal window is closed
+        signal.signal(s, stop)
+    HOME.mkdir(parents=True, exist_ok=True)
+    HOME.chmod(0o700)
+    return args.do(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Stop as e:
+        sys.exit(f"ci-local: {e}")
+    except KeyboardInterrupt:
+        sys.exit("ci-local: stopped")
+    except BrokenPipeError:
+        os._exit(1)
