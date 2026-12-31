@@ -303,6 +303,21 @@ class Reading(unittest.TestCase):
 
 
 @unittest.skipUnless(REAL, "needs act: add --real")
+class Android(unittest.TestCase):
+    def test_sdk_is_found_or_named_as_missing(self):
+        for made in (True, False):
+            with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PATH": "x"}, clear=True), \
+                    mock.patch.object(ci.Path, "home", return_value=Path(d)), \
+                    mock.patch.object(ci.platform, "system", return_value="Linux"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                sdk = Path(d) / "Android/Sdk"
+                if made:
+                    sdk.mkdir(parents=True)
+                env = ci.job_environment("run: ./gradlew test")
+            self.assertEqual(env.get("ANDROID_HOME"), str(sdk) if made else None)
+            self.assertEqual("No Android SDK found" in out.getvalue(), not made)
+
+
 class RealAct(Base):
     def stand_ins(self):
         self.script("security", FAKE_SECURITY)

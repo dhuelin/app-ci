@@ -29,7 +29,8 @@ import tempfile
 import threading
 from pathlib import Path
 
-HOME = Path(os.environ.get("CI_LOCAL_HOME") or Path.home() / ".ci-local")
+# Resolved, because tar and npm do not follow a link in the path (/var on macOS).
+HOME = Path(os.environ.get("CI_LOCAL_HOME") or Path.home() / ".ci-local").resolve()
 LINUX = ["ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"]
 MAC = ["xcode-27", "macos-latest", "macos-27", "macos-26", "macos-15"]
 # What a job may see of this shell. act hands its whole environment to every
@@ -37,6 +38,7 @@ MAC = ["xcode-27", "macos-latest", "macos-27", "macos-26", "macos-15"]
 KEEP_ENV = {
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TERM",
     "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR", "SSH_AUTH_SOCK",
+    "PLAYWRIGHT_BROWSERS_PATH",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
 }
@@ -351,6 +353,13 @@ def job_environment(text):
                 break
         else:
             raise Stop("This workflow needs GNU sed: brew install gnu-sed")
+    if re.search(r"\bgradlew?\b", text) and not (env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")):
+        sdk = Path.home() / ("Library/Android/sdk" if platform.system() == "Darwin" else "Android/Sdk")
+        if sdk.is_dir():  # where Android Studio puts it
+            env["ANDROID_HOME"] = str(sdk)
+        else:
+            print("No Android SDK found, so an Android build will fail here. "
+                  "Install Android Studio or set ANDROID_HOME.")
     env["ACT_DISABLE_VERSION_CHECK"] = "1"
     return env
 
@@ -631,7 +640,8 @@ def main():
         raise Stop("act is not installed: brew install act")
     def stop(*_):
         raise KeyboardInterrupt
-    for s in (signal.SIGTERM, signal.SIGHUP):  # e.g. the terminal window is closed
+    # SIGINT too: a shell starts background jobs with Ctrl-C ignored.
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # e.g. the terminal window is closed
         signal.signal(s, stop)
     HOME.mkdir(parents=True, exist_ok=True)
     HOME.chmod(0o700)

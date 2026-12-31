@@ -62,6 +62,10 @@ requests from other repositories are always refused.
 
 - **Linux jobs run on macOS.** Tools can behave differently; a check that must
   be exact about Linux belongs on GitHub.
+- **Android builds need the Android SDK** on the Mac: Android Studio's usual
+  folder or `ANDROID_HOME`.
+- **Xcode can wait for you.** If a build stands still while it downloads Swift
+  packages, macOS may be asking for access to the keychain in a window.
 - **No service containers** (a database next to the job), and a job with its own
   `container:` needs Docker. `ci-local` says so when a workflow uses them.
 - **Approvals of GitHub environments are not asked.**
