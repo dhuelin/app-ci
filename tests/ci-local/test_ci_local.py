@@ -302,7 +302,6 @@ class Reading(unittest.TestCase):
                          {"A", "B_C", "D"})
 
 
-@unittest.skipUnless(REAL, "needs act: add --real")
 class Android(unittest.TestCase):
     def test_sdk_is_found_or_named_as_missing(self):
         for made in (True, False):
@@ -318,6 +317,7 @@ class Android(unittest.TestCase):
             self.assertEqual("No Android SDK found" in out.getvalue(), not made)
 
 
+@unittest.skipUnless(REAL, "needs act: add --real")
 class RealAct(Base):
     def stand_ins(self):
         self.script("security", FAKE_SECURITY)
