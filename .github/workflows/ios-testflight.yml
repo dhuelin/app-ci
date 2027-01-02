@@ -87,6 +87,14 @@ on:
         description: Build number = caller's run number + this (keeps clear of builds uploaded by hand)
         type: number
         default: 100
+      build-number-command:
+        description: >-
+          Shell that prints the build number, run from the repository root; used
+          instead of run number + offset. For an app that already uploaded
+          higher numbers (e.g. dates): Apple refuses a lower one for the same
+          version. One to three whole numbers joined by dots.
+        type: string
+        default: ''
       release-branch:
         type: string
         default: main
@@ -340,7 +348,18 @@ jobs:
         id: number
         env:
           OFFSET: ${{ inputs.build-number-offset }}
-        run: echo "value=$(( GITHUB_RUN_NUMBER + OFFSET ))" >> "$GITHUB_OUTPUT"
+          NUMBER_COMMAND: ${{ inputs.build-number-command }}
+        run: |
+          if [ -n "$NUMBER_COMMAND" ]; then
+            value=$(cd "$GITHUB_WORKSPACE" && bash -euo pipefail -c "$NUMBER_COMMAND")
+            if ! [[ "$value" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || [ "${#value}" -gt 18 ]; then
+              echo "::error::build-number-command must print one to three whole numbers joined by dots, at most 18 characters. It printed: $value"
+              exit 1
+            fi
+          else
+            value=$(( GITHUB_RUN_NUMBER + OFFSET ))
+          fi
+          echo "value=$value" >> "$GITHUB_OUTPUT"
 
       - name: Archive
         env:
