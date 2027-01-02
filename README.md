@@ -20,7 +20,7 @@ their own with `secrets: inherit`.
 | Workflow | What it does | Runner |
 |---|---|---|
 | `branch-name.yml` | `feature/` or `bugfix/` into dev, only dev into main | Linux |
-| `ios-ci.yml` | Fast checks, XcodeGen, `xcodebuild test` once. Skips draft PRs | macOS 27, Xcode 27 |
+| `ios-ci.yml` | Fast checks, XcodeGen, one build, its tests on a simulator. Skips draft PRs | macOS 27, Xcode 27 |
 | `ios-testflight.yml` | Archive, cloud-sign, upload to TestFlight (dev = internal only) | macOS 27, Xcode 27 |
 | `ios-nightly.yml` | Starts the TestFlight workflow on dev only if the app changed | Linux |
 | `android-ci.yml` | Fast checks, Gradle assemble + unit tests | Linux |
@@ -44,6 +44,14 @@ workflow takes:
   accessibility scripts).
 - `env-secret-1` to `env-secret-4`: names of secrets set as environment
   variables in `prepare` and `checks`. Only those secrets reach the scripts.
+
+`ios-ci` starts the simulator once the build is done and gives up on one that
+does not come up in seven minutes (it then tries another). Tests that run longer
+than `test-timeout-minutes` (15) are stopped. After a failure the complete
+`xcodebuild` output is in the run's `xcodebuild-output` artifact; artifacts are
+not masked, so do not print secrets in a build. While GitHub's `xcode-27` image
+is overloaded by its simulators (actions/runner-images#15553), an app without
+iOS 27 code can pass `runs-on: macos-26`.
 
 `ios-ci` also takes `action: build` for a scheme without tests, and
 `ios-testflight` takes `team-id` and `version-command` (for apps whose version

@@ -54,7 +54,7 @@ happen in the next.
   only thin callers with their own triggers and path filters.
 - Path-filter every build to what it really uses. A change to a script that
   a build does not run builds nothing.
-- iOS compiles once per run (`xcodebuild test`, no separate build).
+- iOS compiles once per run (`build-for-testing`, then the tests of that build).
 - No TestFlight build per merge: a nightly job builds `dev` only if the app
   changed, plus a manual "Run workflow" to build now. Tags build releases.
 - A release pull request into `main` is never cancelled by a newer push, so
